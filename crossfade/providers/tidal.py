@@ -342,9 +342,18 @@ class TidalProvider(Provider):
         q = query.strip()[:200]
         if not q:
             return []
-        d = self._req("GET", f"/searchResults/{quote(q, safe='')}/relationships/tracks",
-                      {"countryCode": self.country(), "explicitFilter": "INCLUDE"}) or {}
-        ids = [str(x["id"]) for x in (d.get("data") or []) if x.get("type") == "tracks"][:limit]
+        # The query goes in filter[query]; the old /searchResults/{query} path answers 400 INVALID_RESOURCE_ID.
+        d = self._req("GET", "/searchResults", [("filter[query]", q), ("countryCode", self.country()),
+                                                ("explicitFilter", "INCLUDE"), ("include", "tracks")]) or {}
+        results = d.get("data") or []
+        if isinstance(results, dict):
+            results = [results]
+        ids: list[str] = []
+        for res in results:
+            for x in ((res.get("relationships") or {}).get("tracks") or {}).get("data") or []:
+                if x.get("type") == "tracks" and str(x["id"]) not in ids:
+                    ids.append(str(x["id"]))
+        ids = ids[:limit]
         details = self._details(ids)
         return [details[i] for i in ids if i in details]
 

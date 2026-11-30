@@ -62,8 +62,11 @@ class TidalFake(td.TidalProvider):
             return {"data": [{"id": "pl-1", "attributes": {"name": "Gym", "numberOfTrackItems": 12}}], "links": {}}
         if path == "/playlists" and method == "POST":
             return {"data": {"id": "pl-new", "attributes": {"name": body["data"]["attributes"]["name"]}}}
-        if path.startswith("/searchResults/"):
-            return {"data": [{"id": "5", "type": "tracks"}, {"id": "6", "type": "tracks"}]}
+        if path == "/searchResults" and method == "GET":
+            return {"data": [{"id": "sr-1", "type": "searchResults", "relationships": {"tracks": {"data": [
+                {"id": "5", "type": "tracks"}, {"id": "v1", "type": "videos"},
+                {"id": "6", "type": "tracks"}, {"id": "5", "type": "tracks"}]}}}],
+                "included": [{"id": "5", "type": "tracks"}, {"id": "6", "type": "tracks"}]}
         return None
 
 
@@ -97,7 +100,9 @@ def test_tidal_writes():
     cols = p.collections()
     assert cols[0].kind == LIKED and cols[1].name == "Gym" and cols[1].count == 12
     assert [t.id for t in p.search("song", 5)] == ["5", "6"]
-    assert p.calls[-2][1] == "/searchResults/song/relationships/tracks"
+    assert p.calls[-2][1] == "/searchResults"
+    assert ("filter[query]", "song") in p.calls[-2][2] and ("include", "tracks") in p.calls[-2][2]
+    assert [t.id for t in p.search("song", 1)] == ["5"]
 
 
 def test_tidal_links():
@@ -107,10 +112,12 @@ def test_tidal_links():
     assert td.TidalProvider.parse_link("https://open.spotify.com/track/77640617") is None
 
 
-def test_tidal_search_escapes_the_query():
+def test_tidal_search_sends_the_query_as_a_filter():
     p = TidalFake()
     p.search("AC/DC – T.N.T.", 3)
-    assert p.calls[0][1] == "/searchResults/AC%2FDC%20%E2%80%93%20T.N.T./relationships/tracks"
+    method, path, params, _ = p.calls[0]
+    assert (method, path) == ("GET", "/searchResults")
+    assert ("filter[query]", "AC/DC – T.N.T.") in params and ("countryCode", "DE") in params
 
 
 # ---------------------------------------------------------------------- Deezer
