@@ -329,7 +329,7 @@ def collections(service: str, refresh: bool = False, user: dict = Depends(curren
         cols = [c.to_dict() for c in build_provider(db, a).collections()]
     except AuthError as e:
         mark_account(db, a["id"], "error", str(e))
-        raise HTTPException(401, str(e)) from e
+        raise HTTPException(400, str(e)) from e
     except ApiError as e:
         raise HTTPException(502, str(e)) from e
     _collections_cache[a["id"]] = (time.time(), cols)
@@ -347,7 +347,7 @@ def create_playlist(service: str, body: PlaylistBody, user: dict = Depends(curre
     try:
         col = build_provider(db, a).create_playlist(body.name.strip())
     except AuthError as e:
-        raise HTTPException(401, str(e)) from e
+        raise HTTPException(400, str(e)) from e
     except ApiError as e:
         raise HTTPException(502, str(e)) from e
     _collections_cache.pop(a["id"], None)

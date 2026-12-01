@@ -1,5 +1,5 @@
 // Data of the signed-in user: fades, services, catalog jobs, live events from the server.
-import { api, post, put, session } from './api.ts';
+import { api, ApiError, post, put, session } from './api.ts';
 import { SERVICE_NAME } from './format.ts';
 import type { Activity, AssistantWaiting, Board, CatalogFinished, CatalogJob, Friends, Job, Line, Member, Service, ServiceInfo, User } from './types.ts';
 import { num, t, type Key } from './ui/i18n.svelte.ts';
@@ -166,8 +166,11 @@ class AppState {
 			const i = this.lines.findIndex((l) => l.id === id);
 			if (i >= 0) this.lines[i] = fresh;
 			else this.lines.push(fresh);
-		} catch {
-			this.lines = this.lines.filter((l) => l.id !== id);
+		} catch (e) {
+			// only a fade that is really gone (deleted, or you left it) leaves the list, not one a
+			// dropped connection couldn't load
+			if (e instanceof ApiError && (e.status === 404 || e.status === 403))
+				this.lines = this.lines.filter((l) => l.id !== id);
 		}
 	}
 

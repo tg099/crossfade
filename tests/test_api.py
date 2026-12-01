@@ -650,3 +650,47 @@ def test_matches_by_hand_are_listed_changed_and_taken_back(admin, monkeypatch):
     assert admin.get("/api/matches").json() == [] and ident.pinned(sid, "apple") is None
     assert {t.id for t in ident.refs(sid, "apple")} == {"m_live"}
     assert admin.delete(f"/api/lines/{lid}", headers=H).status_code == 200
+
+
+def test_a_service_sign_in_problem_is_no_lost_session(admin, monkeypatch):
+    """A music service refusing its login answers 400: the app signs the person out on a 401."""
+    from crossfade.api import lines as lines_api
+    from crossfade.identity import Identity
+    from crossfade.models import AuthError, Track
+
+    db = get_db()
+    uid = admin.get("/api/auth/state").json()["user"]["id"]
+    connect_fake(uid, "ytm")
+    connect_fake(uid, "apple")
+
+    class Expired:
+        service = "apple"
+
+        @staticmethod
+        def parse_link(text):
+            raise AuthError("Apple Music sign-in expired.")
+
+    monkeypatch.setattr(lines_api, "build_provider", lambda db, acc: Expired())
+    r = admin.post("/api/lines", json={"name": "Expired", "members": [
+        {"service": "ytm", "kind": "liked", "collection_name": "Likes"},
+        {"service": "apple", "kind": "liked", "collection_name": "Favourites"}]}, headers=H)
+    lid, apple_m = r.json()["id"], r.json()["members"][1]["id"]
+    sid = Identity(db).song_for(Track("ytm", "exp_1", "Song 100%", "Band"))
+    db.run("INSERT INTO line_items(line_id,song_id,added_at) VALUES(?,?,0)", (lid, sid))
+    iid = db.run("INSERT INTO issues(line_id,member_id,song_id,kind,data,created_at) VALUES(?,?,?,'unmatched','{}',0)",
+                 (lid, apple_m, sid))
+    r = admin.post(f"/api/lines/{lid}/issues/{iid}/resolve", json={"target": "x"}, headers=H)
+    assert r.status_code == 400 and "expired" in r.json()["detail"]
+    assert admin.get("/api/lines").status_code == 200
+
+    # "%" and "_" in the fade's song search are plain characters
+    assert admin.get(f"/api/lines/{lid}/songs", params={"q": "100%"}).json()["total"] == 1
+    assert admin.get(f"/api/lines/{lid}/songs", params={"q": "0%S"}).json()["total"] == 0
+    assert admin.get(f"/api/lines/{lid}/songs", params={"q": "S_ng"}).json()["total"] == 0
+    assert admin.delete(f"/api/lines/{lid}", headers=H).status_code == 200
+
+
+def test_preview_ids_are_matched_whole():
+    from crossfade import preview as pv
+    assert pv.valid_id("apple", "123") and not pv.valid_id("apple", "123\n")
+    assert not pv.valid_id("ytm", "dQw4w9WgXcQ\n")

@@ -121,7 +121,7 @@ class TidalProvider(Provider):
         return c["access_token"]
 
     def _req(self, method: str, path: str, params: dict | list | None = None, body: Any = None,
-             _attempt: int = 0) -> Any:
+             _attempt: int = 0, _refreshed: bool = False) -> Any:
         url = path if path.startswith("http") else API + path
         limits.check(TIDAL)
         headers = {"Authorization": f"Bearer {self._token()}", "Accept": JSONAPI}
@@ -132,11 +132,12 @@ class TidalProvider(Provider):
         except httpx.HTTPError as e:
             if _attempt < 3:
                 time.sleep(2 * (_attempt + 1))
-                return self._req(method, path, params, body, _attempt + 1)
+                return self._req(method, path, params, body, _attempt + 1, _refreshed)
             raise ApiError(f"TIDAL is unreachable: {e}") from e
-        if r.status_code == 401 and _attempt == 0:
+        # an expired access token: renew it once (also after a retry for a hiccup or a 429)
+        if r.status_code == 401 and not _refreshed:
             self.credentials["expires_at"] = 0
-            return self._req(method, path, params, body, 1)
+            return self._req(method, path, params, body, _attempt, True)
         if r.status_code == 401:
             raise AuthError("TIDAL sign-in is invalid. Please reconnect.")
         if r.status_code == 429:
@@ -145,10 +146,10 @@ class TidalProvider(Provider):
             if wait is not None and wait > 60 or _attempt >= 5:
                 raise limits.pause(TIDAL, wait if wait and wait > 60 else None)
             time.sleep((3 if wait is None else wait) + 1)
-            return self._req(method, path, params, body, _attempt + 1)
+            return self._req(method, path, params, body, _attempt + 1, _refreshed)
         if r.status_code >= 500 and _attempt < 3:
             time.sleep(3 * (_attempt + 1))
-            return self._req(method, path, params, body, _attempt + 1)
+            return self._req(method, path, params, body, _attempt + 1, _refreshed)
         if r.status_code == 403:
             raise ApiError(f"TIDAL {method} {path}: access denied ({r.text[:300]})", 403)
         if r.status_code >= 400:

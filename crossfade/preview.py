@@ -43,7 +43,7 @@ _lock = threading.Lock()
 
 def valid_id(service: str, track_id: str) -> bool:
     p = ID_PATTERNS.get(service)
-    return bool(p and p.match(track_id))
+    return bool(p and p.fullmatch(track_id))     # not match(): "$" also lets a trailing newline through
 
 
 def _audio(url: str | None) -> dict | None:

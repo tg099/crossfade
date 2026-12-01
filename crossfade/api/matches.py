@@ -63,7 +63,7 @@ def candidates(song_id: int, service: str, user: dict = Depends(current_user), d
     try:
         found = versions_on(_provider(db, service, user["id"]), origin)
     except AuthError as e:
-        raise HTTPException(401, str(e)) from e
+        raise HTTPException(400, str(e)) from e
     except ApiError as e:
         raise HTTPException(502, str(e)) from e
     return [c for c in found if c["id"] != row["ref_id"]]
@@ -84,7 +84,7 @@ def change(song_id: int, service: str, body: MatchBody, user: dict = Depends(cur
             raise HTTPException(400, f"That's not a valid {SERVICE_NAMES[service]} link or ID.")
         t = prov.track(tid) or Track(service=service, id=tid, title="")
     except AuthError as e:
-        raise HTTPException(401, str(e)) from e
+        raise HTTPException(400, str(e)) from e
     except ApiError as e:
         raise HTTPException(502, str(e)) from e
     ident = Identity(db)

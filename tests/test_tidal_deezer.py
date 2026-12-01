@@ -274,3 +274,30 @@ def test_sign_in_endpoints(monkeypatch):
     from crossfade.security import decrypt
     acc = db.one("SELECT * FROM accounts WHERE user_id=? AND service='deezer'", (uid,))
     assert decrypt(acc["credentials"]) == {"arl": "b" * 40}
+
+
+# ---------------------------------------------------------------------- expired access tokens
+@pytest.mark.parametrize("module, cls", [("spotify", "SpotifyProvider"), ("tidal", "TidalProvider")])
+def test_expired_token_is_renewed_after_a_retry(monkeypatch, module, cls):
+    """A 401 that follows a retry (a network hiccup here) still renews the token once instead of
+    reporting the login as broken."""
+    import httpx
+
+    from crossfade.providers import spotify as sp
+    mod = {"spotify": sp, "tidal": td}[module]
+    monkeypatch.setattr(mod.time, "sleep", lambda s: None)
+    monkeypatch.setattr(mod, "_token_request", lambda *a, **k: {"access_token": "fresh", "expires_at": 9e12})
+    prov = getattr(mod, cls)({"access_token": "old", "refresh_token": "r", "expires_at": 9e12, "client_id": "c"})
+    answers = iter([httpx.ConnectError("hiccup"), 401, 200])
+    sent: list[str] = []
+
+    def request(method, url, **kw):
+        sent.append(kw["headers"]["Authorization"])
+        a = next(answers)
+        if isinstance(a, Exception):
+            raise a
+        return httpx.Response(a, json={"ok": a == 200})
+
+    monkeypatch.setattr(prov.http, "request", request)
+    assert prov._req("GET", "/me") == {"ok": True}
+    assert sent == ["Bearer old", "Bearer old", "Bearer fresh"]

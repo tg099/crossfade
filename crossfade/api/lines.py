@@ -579,15 +579,17 @@ def stats(line_id: int, user: dict = Depends(current_user), db: Database = Depen
 def songs(line_id: int, q: str = "", limit: int = 100, offset: int = 0, user: dict = Depends(current_user),
           db: Database = Depends(db_dep)):
     _visible_or_404(db, line_id, user["id"])
-    like = f"%{q.strip()}%"
+    # "%" and "_" typed into the search are searched for, not wildcards ("100%" finds just that)
+    like = "%" + q.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
     rows = db.all("""SELECT s.id, s.title, s.artist, s.album, s.duration,
                      (SELECT artwork FROM song_refs sr WHERE sr.song_id=s.id AND sr.artwork IS NOT NULL LIMIT 1) AS artwork
                      FROM line_items li JOIN songs s ON s.id=li.song_id
-                     WHERE li.line_id=? AND (s.title LIKE ? OR s.artist LIKE ?)
+                     WHERE li.line_id=? AND (s.title LIKE ? ESCAPE '\\' OR s.artist LIKE ? ESCAPE '\\')
                      ORDER BY s.artist COLLATE NOCASE, s.title COLLATE NOCASE LIMIT ? OFFSET ?""",
                   (line_id, like, like, _clamp(limit, 500), max(offset, 0)))
     total = db.val("""SELECT COUNT(*) FROM line_items li JOIN songs s ON s.id=li.song_id
-                      WHERE li.line_id=? AND (s.title LIKE ? OR s.artist LIKE ?)""", (line_id, like, like))
+                      WHERE li.line_id=? AND (s.title LIKE ? ESCAPE '\\' OR s.artist LIKE ? ESCAPE '\\')""",
+                   (line_id, like, like))
     member_ids = [m["id"] for m in db.all("SELECT id FROM line_members WHERE line_id=? ORDER BY position, id",
                                           (line_id,))]
     song_ids = [r["id"] for r in rows]
@@ -648,7 +650,7 @@ def resolve_issue(line_id: int, issue_id: int, body: ResolveBody, user: dict = D
         dropped = ident.link(row["song_id"], t)
         failed = prov.add(row["member_kind"], row["collection_id"], [t])
     except AuthError as e:
-        raise HTTPException(401, str(e)) from e
+        raise HTTPException(400, str(e)) from e
     except ApiError as e:
         raise HTTPException(502, str(e)) from e
     if failed:
@@ -694,7 +696,7 @@ def research_issue(line_id: int, issue_id: int, user: dict = Depends(current_use
     try:
         match = Identity(db).find(row["song_id"], row["service"], build_provider(db, acc), use_cache=False)
     except AuthError as e:
-        raise HTTPException(401, str(e)) from e
+        raise HTTPException(400, str(e)) from e
     except ApiError as e:
         raise HTTPException(502, str(e)) from e
     data = json.loads(row["data"] or "{}")
@@ -795,7 +797,7 @@ def version_candidates(line_id: int, song_id: int, body: MemberRef, user: dict =
     try:
         return versions_on(build_provider(db, acc), origin)
     except AuthError as e:
-        raise HTTPException(401, str(e)) from e
+        raise HTTPException(400, str(e)) from e
     except ApiError as e:
         raise HTTPException(502, str(e)) from e
 
@@ -845,7 +847,7 @@ def replace_version(line_id: int, song_id: int, body: ReplaceBody, user: dict = 
             raise HTTPException(502, f"{SERVICE_NAMES[m['service']]} refused to add it.")
         removed_old = bool(old) and not prov.remove(m["kind"], m["collection_id"], [old])
     except AuthError as e:
-        raise HTTPException(401, str(e)) from e
+        raise HTTPException(400, str(e)) from e
     except ApiError as e:
         raise HTTPException(502, str(e)) from e
     # The old version stays known (other collections may contain it); the chosen one counts as

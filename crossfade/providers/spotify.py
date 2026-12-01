@@ -42,10 +42,18 @@ def _token_request(data: dict, client_id: str, client_secret: str | None) -> dic
         headers["Authorization"] = "Basic " + base64.b64encode(f"{client_id}:{client_secret}".encode()).decode()
     else:
         data = {**data, "client_id": client_id}
-    r = httpx.post(TOKEN, data=data, headers=headers, timeout=30)
+    try:
+        r = httpx.post(TOKEN, data=data, headers=headers, timeout=30)
+    except httpx.HTTPError as e:
+        raise ApiError(f"Spotify is unreachable: {e}") from e
     if r.status_code in (400, 401):
-        raise AuthError(f"Spotify rejected the sign-in: {r.json().get('error_description', r.text[:200])}")
-    r.raise_for_status()
+        try:
+            msg = r.json().get("error_description") or r.text[:200]
+        except ValueError:      # not every answer is JSON (a proxy's error page)
+            msg = r.text[:200]
+        raise AuthError(f"Spotify rejected the sign-in: {msg}")
+    if r.status_code >= 400:
+        raise ApiError(f"Spotify sign-in: HTTP {r.status_code} {r.text[:200]}", r.status_code)
     tok = r.json()
     tok["expires_at"] = time.time() + int(tok.get("expires_in", 3600)) - 60
     return tok
@@ -91,20 +99,23 @@ class SpotifyProvider(Provider):
         return c["access_token"]
 
     def _req(self, method: str, path: str, params: dict | None = None, body: Any = None,
-             _attempt: int = 0) -> Any:
+             _attempt: int = 0, _refreshed: bool = False) -> Any:
         url = path if path.startswith("http") else API + path
         limits.check(SPOTIFY)             # a page of a long read while Spotify asked for a break
         try:
             r = self.http.request(method, url, params=params, json=body,
                                   headers={"Authorization": f"Bearer {self._token()}"})
-        except httpx.HTTPError as e:
+        except (httpx.HTTPError, ApiError) as e:    # ApiError: renewing the token didn't get through
             if _attempt < 3:
                 time.sleep(2 * (_attempt + 1))
-                return self._req(method, path, params, body, _attempt + 1)
+                return self._req(method, path, params, body, _attempt + 1, _refreshed)
+            if isinstance(e, ApiError):
+                raise
             raise ApiError(f"Spotify is unreachable: {e}") from e
-        if r.status_code == 401 and _attempt == 0:
+        # an expired access token: renew it once (also after a retry for a hiccup or a 429)
+        if r.status_code == 401 and not _refreshed:
             self.credentials["expires_at"] = 0  # force refresh
-            return self._req(method, path, params, body, 1)
+            return self._req(method, path, params, body, _attempt, True)
         if r.status_code == 401:
             raise AuthError("Spotify sign-in is invalid. Please reconnect.")
         if r.status_code == 403:
@@ -127,10 +138,10 @@ class SpotifyProvider(Provider):
             if wait is not None and wait > 60 or _attempt >= 5:
                 raise limits.pause(SPOTIFY, wait if wait and wait > 60 else None)
             time.sleep((5 if wait is None else wait) + 1)
-            return self._req(method, path, params, body, _attempt + 1)
+            return self._req(method, path, params, body, _attempt + 1, _refreshed)
         if r.status_code >= 500 and _attempt < 3:
             time.sleep(3 * (_attempt + 1))
-            return self._req(method, path, params, body, _attempt + 1)
+            return self._req(method, path, params, body, _attempt + 1, _refreshed)
         if r.status_code >= 400:
             raise ApiError(f"Spotify {method} {path}: HTTP {r.status_code} {r.text[:300]}", r.status_code)
         if not r.content:
