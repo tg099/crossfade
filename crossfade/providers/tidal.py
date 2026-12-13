@@ -46,13 +46,19 @@ def _token_request(data: dict, client_id: str, client_secret: str | None) -> dic
         raise ApiError(f"TIDAL is unreachable: {e}") from e
     if r.status_code in (400, 401):
         try:
-            msg = r.json().get("error_description") or r.json().get("error") or r.text[:200]
+            err = r.json()
+            msg = (err.get("error_description") or err.get("error") or r.text[:200]) if isinstance(err, dict) else r.text[:200]
         except ValueError:
             msg = r.text[:200]
         raise AuthError(f"TIDAL rejected the sign-in: {msg}")
     if r.status_code >= 400:
         raise ApiError(f"TIDAL sign-in: HTTP {r.status_code} {r.text[:200]}", r.status_code)
-    tok = r.json()
+    try:
+        tok = r.json()
+    except ValueError as e:
+        raise ApiError("TIDAL sign-in: unexpected answer") from e
+    if not isinstance(tok, dict) or not tok.get("access_token"):
+        raise ApiError("TIDAL sign-in: unexpected answer")
     tok["expires_at"] = time.time() + int(tok.get("expires_in", 3600)) - 60
     return tok
 
@@ -117,6 +123,8 @@ class TidalProvider(Provider):
                 c["access_token"], c["expires_at"] = tok["access_token"], tok["expires_at"]
                 if tok.get("refresh_token"):
                     c["refresh_token"] = tok["refresh_token"]
+                if tok.get("refresh_token_expires_in"):
+                    c["refresh_expires_at"] = time.time() + int(tok["refresh_token_expires_in"])
                 self.persist()
         return c["access_token"]
 
@@ -247,11 +255,51 @@ class TidalProvider(Provider):
     # ------------------------------------------------------------------ collections
     def collections(self) -> list[Collection]:
         out = [Collection(LIKED, "", "My Tracks", None)]
-        data, _ = self._paged("/playlists", [("filter[owners.id]", "me"), ("countryCode", self.country())])
+        country = self.country()
+        data, _ = self._paged("/playlists", [("filter[owners.id]", "me"), ("countryCode", country)])
+        seen: set[str] = set()
         for p in data:
+            pid = str(p.get("id") or "")
+            if not pid or pid in seen:
+                continue
+            seen.add(pid)
             a = p.get("attributes") or {}
-            out.append(Collection(PLAYLIST, str(p["id"]), a.get("name") or "Playlist",
+            out.append(Collection(PLAYLIST, pid, a.get("name") or "Playlist",
                                   a.get("numberOfTrackItems", a.get("numberOfItems"))))
+        try:
+            saved = self._paged("/userCollectionPlaylists/me/relationships/items",
+                                [("countryCode", country), ("include", "items")])
+        except ApiError:
+            saved = None
+        if saved:
+            rel_data, inc = saved
+            inc_pl = {str(x["id"]): x for x in (inc or [])
+                      if x and x.get("type") == "playlists" and x.get("id") and x.get("attributes")}
+            order = list(dict.fromkeys(
+                str(i["id"]) for i in (rel_data or [])
+                if i and i.get("type") == "playlists" and i.get("id") and str(i["id"]) not in seen
+            ))
+            for pid in inc_pl:
+                if pid not in seen and pid not in order:
+                    order.append(pid)
+            missing = [pid for pid in order if pid not in inc_pl]
+            for part in chunks(missing, 20):
+                try:
+                    params = [("countryCode", country)] + [("filter[id]", i) for i in part]
+                    d = self._req("GET", "/playlists", params) or {}
+                    for p in d.get("data") or []:
+                        if p and p.get("id"):
+                            inc_pl[str(p["id"])] = p
+                except ApiError:
+                    break
+            for pid in order:
+                p = inc_pl.get(pid)
+                if not p:
+                    continue
+                seen.add(pid)
+                a = p.get("attributes") or {}
+                out.append(Collection(PLAYLIST, pid, a.get("name") or "Playlist",
+                                      a.get("numberOfTrackItems", a.get("numberOfItems")), editable=False))
         return out
 
     def read(self, kind: str, collection_id: str) -> list[Track]:

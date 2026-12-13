@@ -94,6 +94,8 @@ class DeezerProvider(Provider):
             d = r.json()
         except ValueError as e:
             raise ApiError(f"Deezer {method}: unexpected answer") from e
+        if not isinstance(d, dict):
+            raise ApiError(f"Deezer {method}: unexpected answer")
         err = d.get("error")
         if err:
             codes = list(err) if isinstance(err, dict) else [str(err)]
@@ -159,8 +161,13 @@ class DeezerProvider(Provider):
             return self._public(path, params, _attempt + 1)
         if r.status_code >= 400:
             raise ApiError(f"Deezer {path}: HTTP {r.status_code}", r.status_code)
-        d = r.json()
-        err = d.get("error") if isinstance(d, dict) else None
+        try:
+            d = r.json()
+        except ValueError as e:
+            raise ApiError(f"Deezer {path}: unexpected answer") from e
+        if not isinstance(d, dict):
+            raise ApiError(f"Deezer {path}: unexpected answer")
+        err = d.get("error")
         if err:
             if err.get("code") == 4:                           # "Quota limit exceeded"
                 health.rate_limited(DEEZER)
@@ -224,9 +231,9 @@ class DeezerProvider(Provider):
             if not pid or pid == loved:
                 continue
             own = str(p.get("PARENT_USER_ID")) == str(uid)
-            if not (own or str(p.get("COLLABORATIVE") or "") in ("1", "true")):
-                continue
-            out.append(Collection(PLAYLIST, pid, p.get("TITLE") or "Playlist", _int(p.get("NB_SONG"))))
+            editable = bool(own or str(p.get("COLLABORATIVE") or "").lower() in ("1", "true"))
+            out.append(Collection(PLAYLIST, pid, p.get("TITLE") or "Playlist", _int(p.get("NB_SONG")),
+                                  editable=editable))
         return out
 
     def _pages(self, method: str, payload: dict) -> list[dict]:

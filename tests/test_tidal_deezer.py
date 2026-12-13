@@ -173,7 +173,9 @@ def test_deezer_reads_all_pages_and_own_playlists():
     assert len(liked) == 2500                            # uploaded MP3 (negative id) skipped
     assert [c[1]["start"] for c in p.calls if c[0] == "favorite_song.getList"] == [0, 2000]
     cols = p.collections()
-    assert [c.name for c in cols] == ["Favourite tracks", "Mine"] and cols[1].count == 3
+    assert [(c.name, c.editable) for c in cols] == [
+        ("Favourite tracks", True), ("Mine", True), ("Followed", False),
+    ] and cols[1].count == 3
     assert p.whoami() == "dz"
 
 

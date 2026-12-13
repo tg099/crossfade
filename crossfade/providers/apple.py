@@ -130,6 +130,8 @@ class AppleProvider(Provider):
         if r.status_code in (401, 403):
             if _attempt == 0:  # developer token may have rotated
                 return self._req(method, path, params, body, user, 1, patient)
+            if r.status_code == 403 and method != "GET" and path.startswith("/v1/me/library/playlists/"):
+                raise ApiError(f"Apple Music {method} {path}: access denied ({r.text[:300]})", 403)
             raise AuthError("Apple Music sign-in is invalid or expired. Please enter the media-user-token "
                             "again.")
         if r.status_code == 429:
@@ -243,9 +245,9 @@ class AppleProvider(Provider):
         out = [Collection(LIKED, "", "Favourite songs"), Collection(LIBRARY, "", "Library", lib_total)]
         for p in self._playlists():
             a = p.get("attributes") or {}
-            if "favorited" in (a.get("tags") or []) or not a.get("canEdit", True):
+            if "favorited" in (a.get("tags") or []):
                 continue
-            out.append(Collection(PLAYLIST, p["id"], a.get("name") or "Playlist"))
+            out.append(Collection(PLAYLIST, p["id"], a.get("name") or "Playlist", editable=bool(a.get("canEdit", True))))
         return out
 
     def read(self, kind: str, collection_id: str) -> list[Track]:
@@ -257,6 +259,19 @@ class AppleProvider(Provider):
             items = self._paged("/v1/me/library/songs", params)
         elif kind == PLAYLIST:
             items = self._paged(f"/v1/me/library/playlists/{collection_id}/tracks", params)
+            if not items:
+                try:
+                    meta = self._req("GET", f"/v1/me/library/playlists/{collection_id}", {"include": "catalog"})
+                except ApiError as e:
+                    if e.status == 404:
+                        raise ApiError("This Apple Music playlist is no longer in your library.", 404) from e
+                    raise
+                pl = ((meta.get("data") or [{}])[0]) if isinstance(meta, dict) else {}
+                attrs = pl.get("attributes") or {}
+                cat_data = ((pl.get("relationships") or {}).get("catalog") or {}).get("data") or []
+                global_id = (attrs.get("playParams") or {}).get("globalId") or (cat_data[0].get("id") if cat_data else None)
+                if global_id:
+                    items = self._paged(f"/v1/catalog/{self.storefront()}/playlists/{global_id}/tracks", {"limit": "100"})
         else:
             raise NotSupported(kind)
         return unique([self._library(it) for it in items])
@@ -406,8 +421,10 @@ class AppleProvider(Provider):
         """The public iTunes search – a different index than the catalog search, finds other songs."""
         return self._itunes_search(query[:200], limit)
 
+    _artist_lock = threading.Lock()
     _artist_cache: dict[tuple[str, str], tuple[float, list[Track]]] = {}
     ARTIST_TTL = 6 * 3600
+    ARTIST_CACHE_MAX = 256
 
     def artist_tracks(self, artist: str) -> list[Track]:
         from rapidfuzz import fuzz
@@ -415,9 +432,11 @@ class AppleProvider(Provider):
         from ..matcher import _base
         sf = self.storefront()
         key = (sf, _base(artist))
-        hit = AppleProvider._artist_cache.get(key)
-        if hit and time.time() - hit[0] < self.ARTIST_TTL:
-            return hit[1]
+        now = time.time()
+        with AppleProvider._artist_lock:
+            hit = AppleProvider._artist_cache.get(key)
+            if hit and now - hit[0] < self.ARTIST_TTL:
+                return list(hit[1])
         found = self._itunes_get("https://itunes.apple.com/search",
                                  {"term": artist[:100], "entity": "musicArtist", "country": sf, "limit": "5"})
         ids = [x["artistId"] for x in found if x.get("artistId")
@@ -427,7 +446,16 @@ class AppleProvider(Provider):
             res = self._itunes_get("https://itunes.apple.com/lookup",
                                    {"id": str(aid), "entity": "song", "limit": "200", "country": sf})
             out += [t for t in (self._itunes(x) for x in res) if t]
-        AppleProvider._artist_cache[key] = (time.time(), out)
+        now = time.time()
+        with AppleProvider._artist_lock:
+            if len(AppleProvider._artist_cache) >= self.ARTIST_CACHE_MAX and key not in AppleProvider._artist_cache:
+                expired = [k for k, (ts, _) in AppleProvider._artist_cache.items() if now - ts >= self.ARTIST_TTL]
+                for k in expired:
+                    del AppleProvider._artist_cache[k]
+                while len(AppleProvider._artist_cache) >= self.ARTIST_CACHE_MAX:
+                    oldest = min(AppleProvider._artist_cache, key=lambda k: AppleProvider._artist_cache[k][0])
+                    del AppleProvider._artist_cache[oldest]
+            AppleProvider._artist_cache[key] = (now, out)
         return out
 
     def _itunes_get(self, url: str, params: dict) -> list[dict]:
@@ -498,14 +526,16 @@ class AppleProvider(Provider):
     @staticmethod
     def parse_link(text: str) -> str | None:
         text = (text or "").strip()
-        if text.isdigit():
+        if re.fullmatch(r"\d{1,15}", text, re.ASCII):
             return text
         u = urlparse(text)
+        tid: str | None = None
         if "apple.com" in u.netloc:
             q = parse_qs(u.query)
             if "i" in q:
-                return q["i"][0]
-            m = re.search(r"/song/(?:[^/]+/)?(\d+)", u.path)
-            if m:
-                return m.group(1)
-        return None
+                tid = q["i"][0]
+            else:
+                m = re.search(r"/song/(?:[^/]+/)?(\d+)", u.path)
+                if m:
+                    tid = m.group(1)
+        return tid if tid and re.fullmatch(r"\d{1,15}", tid, re.ASCII) else None

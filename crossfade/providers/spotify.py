@@ -54,7 +54,12 @@ def _token_request(data: dict, client_id: str, client_secret: str | None) -> dic
         raise AuthError(f"Spotify rejected the sign-in: {msg}")
     if r.status_code >= 400:
         raise ApiError(f"Spotify sign-in: HTTP {r.status_code} {r.text[:200]}", r.status_code)
-    tok = r.json()
+    try:
+        tok = r.json()
+    except ValueError as e:
+        raise ApiError("Spotify sign-in: unexpected answer") from e
+    if not isinstance(tok, dict) or not tok.get("access_token"):
+        raise ApiError("Spotify sign-in: unexpected answer")
     tok["expires_at"] = time.time() + int(tok.get("expires_in", 3600)) - 60
     return tok
 
@@ -191,13 +196,14 @@ class SpotifyProvider(Provider):
         out = [Collection(LIKED, "", "Liked Songs", liked_total)]
         my_id = self.me().get("id")
         for p in self._paged("/me/playlists", {"limit": 50}):
-            if not p:
+            if not p or not p.get("id"):
                 continue
-            own = (p.get("owner") or {}).get("id") == my_id
-            if not (own or p.get("collaborative")):
+            owner_id = (p.get("owner") or {}).get("id")
+            if owner_id == "spotify":
                 continue
+            editable = bool(owner_id == my_id or p.get("collaborative"))
             total = (p.get("items") or p.get("tracks") or {}).get("total")
-            out.append(Collection(PLAYLIST, p["id"], p.get("name") or "Playlist", total))
+            out.append(Collection(PLAYLIST, p["id"], p.get("name") or "Playlist", total, editable=editable))
         return out
 
     def read(self, kind: str, collection_id: str) -> list[Track]:
@@ -205,7 +211,13 @@ class SpotifyProvider(Provider):
             items = self._paged("/me/tracks", {"limit": 50})
             tracks = [_dated(self._track(i.get("track")), i) for i in items]
         elif kind == PLAYLIST:
-            items = self._paged(f"/playlists/{collection_id}/items", {"limit": 50, "additional_types": "track"})
+            try:
+                items = self._paged(f"/playlists/{collection_id}/items", {"limit": 50, "additional_types": "track"})
+            except ApiError as e:
+                if e.status in (403, 404):
+                    raise ApiError("Spotify doesn't allow reading this playlist "
+                                   "(it may be private, deleted, or owned by Spotify).", e.status) from e
+                raise
             tracks = [_dated(self._track(i.get("item") or i.get("track")), i) for i in items if not i.get("is_local")]
         else:
             raise NotSupported("Spotify has no separate library. Use “Liked Songs”.")

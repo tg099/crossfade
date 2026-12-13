@@ -21,6 +21,7 @@ from urllib.parse import parse_qs, urlparse
 import httpx
 import requests
 from ytmusicapi import LikeStatus, OAuthCredentials, YTMusic
+from ytmusicapi.auth.oauth.exceptions import BadOAuthClient, UnauthorizedOAuthClient
 from ytmusicapi.exceptions import YTMusicServerError, YTMusicUserError
 from ytmusicapi.helpers import initialize_headers
 
@@ -34,12 +35,21 @@ log = logging.getLogger(__name__)
 DATA_API = "https://www.googleapis.com/youtube/v3"
 DATA_SCOPE = "data-api"     # limits.py scope: the Data API has its own quota (Google sign-in)
 SIGNED_OUT = "YouTube Music sign-in is invalid or expired. Please reconnect."
-_HTTP = re.compile(r"\bHTTP (\d{3})\b")
+_HTTP = re.compile(r"\b(?:HTTP|status[_\s]?code[:=]?)\s*(\d{3})\b", re.I)
 
 
 def _status(e: BaseException) -> int | None:
+    resp = getattr(e, "response", None)
+    code = getattr(resp, "status_code", None)
+    if isinstance(code, int):
+        return code
     m = _HTTP.search(str(e))
     return int(m.group(1)) if m else None
+
+
+def _is_login_msg(msg: str) -> bool:
+    return (any(s in msg for s in ("Sign in", "invalid_grant", "__Secure-3PAPISID"))
+            or "not logged in" in msg.lower() or "provide authentication" in msg.lower())
 
 
 def _failure(e: BaseException) -> str:
@@ -47,11 +57,10 @@ def _failure(e: BaseException) -> str:
     network, overload, rate limit – worth waiting for), "final" (YouTube refused this request and
     will again) or "unclear" (an answer that couldn't be read, e.g. for a video that's gone)."""
     msg = str(e)
-    if re.search(r"\b(401|403)\b", msg) or any(s in msg for s in ("Sign in", "invalid_grant", "__Secure-3PAPISID")) \
-            or "not logged in" in msg.lower() or "provide authentication" in msg.lower():
+    status = _status(e)
+    if status in (401, 403) or _is_login_msg(msg):
         return "auth"
     if isinstance(e, YTMusicServerError):
-        status = _status(e)
         return "passing" if status is None or status == 429 or status >= 500 else "final"
     if isinstance(e, YTMusicUserError):
         return "final"
@@ -174,11 +183,28 @@ class DataApi:
             raise AuthError("The Google sign-in expired. Please reconnect YouTube Music.")
         try:
             fresh = dict(self.oauth.refresh_token(rt))
-        except Exception as e:  # noqa: BLE001
+        except (UnauthorizedOAuthClient, BadOAuthClient) as e:
             raise AuthError("The Google sign-in expired. Please reconnect YouTube Music.") from e
+        except (requests.RequestException, httpx.HTTPError, OSError) as e:
+            raise ApiError(f"YouTube is unreachable: {e}") from e
+        except ValueError as e:
+            raise ApiError(f"YouTube sign-in: unexpected answer ({e})") from e
+        except Exception as e:  # noqa: BLE001
+            status = _status(e)
+            msg = str(e)
+            if status in (400, 401) or any(s in msg for s in ("invalid_grant", "unauthorized_client", "invalid_client")):
+                raise AuthError("The Google sign-in expired. Please reconnect YouTube Music.") from e
+            raise ApiError(f"YouTube sign-in failed: {e}", status) from e
         if not fresh.get("access_token"):
+            err = fresh.get("error")
+            if isinstance(err, dict) and isinstance(err.get("code"), int) and err["code"] >= 500:
+                raise ApiError(f"YouTube sign-in failed: HTTP {err['code']}", err["code"])
+            if err in ("temporarily_unavailable", "server_error", "internal_failure"):
+                raise ApiError(f"YouTube sign-in temporarily failed: {err}")
             raise AuthError("The Google sign-in expired. Please reconnect YouTube Music.")
         fresh["expires_at"] = int(time.time()) + int(fresh.get("expires_in", 3600))
+        if fresh.get("refresh_token_expires_in"):
+            fresh["refresh_expires_at"] = int(time.time()) + int(fresh["refresh_token_expires_in"])
         self.token.update({k: v for k, v in fresh.items() if v})
         self.on_refresh()
 
@@ -186,24 +212,30 @@ class DataApi:
         # the Data API has its own quota (the instance's Google project): a break there leaves the
         # rest of YouTube Music alone
         limits.check(YTM, DATA_SCOPE)
+        refreshed = False
         if int(self.token.get("expires_at") or 0) - time.time() < 60:
             self._refresh()
-        for attempt in range(4):
+            refreshed = True
+        attempt = 0
+        while True:
             try:
                 r = self.http.request(method, DATA_API + path, params=params, json=body,
                                       headers={"Authorization": f"Bearer {self.token['access_token']}"})
             except httpx.TransportError as e:       # network hiccup: like an overloaded server
                 if attempt < 3:
                     time.sleep(2 * (attempt + 1))
+                    attempt += 1
                     continue
                 raise ApiError(f"YouTube is unreachable: {e}") from e
-            if r.status_code == 401 and attempt == 0:
+            if r.status_code == 401 and not refreshed:
                 self._refresh()
+                refreshed = True
                 continue
             if r.status_code == 429:
                 health.rate_limited(YTM)
             if r.status_code in (429, 500, 502, 503) and attempt < 3:
                 time.sleep(2 * (attempt + 1))
+                attempt += 1
                 continue
             break
         if r.status_code == 401:
@@ -220,12 +252,23 @@ class DataApi:
                 raise limits.pause(YTM, limits.to_pacific_midnight(), limits.YT_QUOTA, scope=DATA_SCOPE)
             if reason in ("rateLimitExceeded", "userRateLimitExceeded") or r.status_code == 429:
                 raise limits.pause(YTM, limits.retry_after(r.headers), scope=DATA_SCOPE)
-            if r.status_code == 403 and reason in ("insufficientPermissions", "forbidden", "accessNotConfigured"):
+            if r.status_code == 403 and (
+                reason in ("insufficientPermissions", "accessNotConfigured")
+                or (reason == "forbidden" and not (method == "GET" and path == "/playlistItems"))
+            ):
                 raise AuthError(f"Google denied access ({reason}). Is the YouTube Data API v3 "
                                 "enabled and the sign-in still valid?")
             raise ApiError(f"YouTube Data API {method} {path}: HTTP {r.status_code} {reason} {msg}".strip(),
                            r.status_code)
-        return r.json() if r.content else {}
+        if not r.content:
+            return {}
+        try:
+            d = r.json()
+        except ValueError as e:
+            raise ApiError(f"YouTube Data API {method} {path}: unexpected answer") from e
+        if not isinstance(d, dict):
+            raise ApiError(f"YouTube Data API {method} {path}: unexpected answer")
+        return d
 
     def paged(self, path: str, params: dict) -> list[dict]:
         out: list[dict] = []
@@ -431,7 +474,8 @@ class YTMProvider(Provider):
                 count = int(str(count).split()[0].replace(".", "").replace(",", "")) if count else None
             except ValueError:
                 count = None
-            out.append(Collection(PLAYLIST, pid, p.get("title") or "Playlist", count))
+            out.append(Collection(PLAYLIST, pid, p.get("title") or "Playlist", count,
+                                  editable=bool(p.get("owned", True))))
         return out
 
     # ------------------------------------------------------------------ video metadata
@@ -488,7 +532,14 @@ class YTMProvider(Provider):
                 raise NotSupported("The library isn't available with the Google code sign-in. "
                                    "Connect YouTube Music via the browser to use it.")
             pid = "LM" if kind == LIKED else collection_id
-            tracks = list(self.api.tracks(self.api.paged("/playlistItems", {"part": "snippet", "playlistId": pid})))
+            try:
+                raw_items = self.api.paged("/playlistItems", {"part": "snippet", "playlistId": pid})
+            except ApiError as e:
+                if kind == PLAYLIST and e.status in (403, 404):
+                    raise ApiError("YouTube Music doesn't allow reading this playlist "
+                                   "(it may be private or deleted).", e.status) from e
+                raise
+            tracks = list(self.api.tracks(raw_items))
             self._enrich([t for t in tracks if t])
         elif kind == LIKED:
             pl = self._call(self.yt.get_playlist, "LM", limit=None)
@@ -497,7 +548,19 @@ class YTMProvider(Provider):
             items = self._call(self.yt.get_library_songs, limit=None) or []
             tracks = [_track(i, {"remove_token": (i.get("feedbackTokens") or {}).get("remove")}) for i in items]
         elif kind == PLAYLIST:
-            pl = self._call(self.yt.get_playlist, collection_id, limit=None)
+            try:
+                pl = self._call(self.yt.get_playlist, collection_id, limit=None)
+            except AuthError as e:
+                cause = e.__cause__
+                if cause is not None and _status(cause) == 403 and not _is_login_msg(str(cause)):
+                    raise ApiError("YouTube Music doesn't allow reading this playlist "
+                                   "(it may be private or deleted).", 403) from cause
+                raise
+            except ApiError as e:
+                if e.status in (403, 404):
+                    raise ApiError("YouTube Music doesn't allow reading this playlist "
+                                   "(it may be private or deleted).", e.status) from e
+                raise
             tracks = [_track(i, {"setVideoId": i.get("setVideoId")}) for i in pl.get("tracks") or []]
         else:
             raise NotSupported(kind)
@@ -578,9 +641,11 @@ class YTMProvider(Provider):
                 return self._api_each(tracks, lambda t: self.api.req("POST", "/videos/rate", {"id": t.id, "rating": "none"}))
             if kind == PLAYLIST:
                 def rm(t: Track) -> None:
-                    if not t.handle.get("item_id"):
+                    ids = [h.get("item_id") for h in (t.handle, *(t.handle.get("extra") or [])) if h.get("item_id")]
+                    if not ids:
                         raise ApiError("playlist entry ID missing")
-                    self.api.req("DELETE", "/playlistItems", {"id": t.handle["item_id"]})
+                    for i in ids:
+                        self.api.req("DELETE", "/playlistItems", {"id": i})
                 return self._api_each(tracks, rm)
             raise NotSupported(kind)
         failed: list[str] = []
@@ -605,19 +670,21 @@ class YTMProvider(Provider):
                 except ApiError:
                     failed += [t.id for t in batch]
         elif kind == PLAYLIST:
-            for batch in chunks(tracks, 50):
-                videos = [{"videoId": t.id, "setVideoId": t.handle.get("setVideoId")} for t in batch
-                          if t.handle.get("setVideoId")]
-                failed += [t.id for t in batch if not t.handle.get("setVideoId")]
-                if not videos:
+            entries: list[dict[str, str]] = []
+            for t in tracks:
+                sets = [h.get("setVideoId") for h in (t.handle, *(t.handle.get("extra") or [])) if h.get("setVideoId")]
+                if not sets:
+                    failed.append(t.id)
                     continue
+                entries += [{"videoId": t.id, "setVideoId": s} for s in sets]
+            for batch in chunks(entries, 50):
                 try:
-                    self._call(self.yt.remove_playlist_items, collection_id, videos)
+                    self._call(self.yt.remove_playlist_items, collection_id, batch)
                 except ApiError:
-                    failed += [v["videoId"] for v in videos]
+                    failed += [v["videoId"] for v in batch]
         else:
             raise NotSupported(kind)
-        return failed
+        return list(dict.fromkeys(failed))
 
     def create_playlist(self, name: str, description: str = "") -> Collection:
         if self.api:
@@ -703,11 +770,12 @@ class YTMProvider(Provider):
     @staticmethod
     def parse_link(text: str) -> str | None:
         text = (text or "").strip()
-        if re.fullmatch(r"[\w-]{11}", text):
+        if re.fullmatch(r"[\w-]{11}", text, re.ASCII):
             return text
         u = urlparse(text)
+        vid: str | None = None
         if "youtube" in u.netloc and "v" in parse_qs(u.query):
-            return parse_qs(u.query)["v"][0]
-        if "youtu.be" in u.netloc:
-            return u.path.strip("/")[:11] or None
-        return None
+            vid = parse_qs(u.query)["v"][0]
+        elif "youtu.be" in u.netloc:
+            vid = u.path.strip("/")
+        return vid if vid and re.fullmatch(r"[\w-]{11}", vid, re.ASCII) else None
