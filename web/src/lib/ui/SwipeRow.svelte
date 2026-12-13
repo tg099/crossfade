@@ -118,9 +118,10 @@
 	function commit(v = 0) {
 		committing = true;
 		armed = false;
-		spring.to(-width, { response: 0.3, velocity: v }).then(() => {
-			actions[0].run();
+		spring.to(-width, { response: 0.3, velocity: v }).then((done) => {
 			committing = false;
+			if (!done) return;
+			actions[0].run();
 			spring.set(0);
 		});
 	}

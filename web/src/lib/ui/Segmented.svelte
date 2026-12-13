@@ -9,7 +9,7 @@
 		options,
 		label,
 		small = false
-	}: { value: T; options: { value: T; label: string }[]; label: string; small?: boolean } = $props();
+	}: { value: T; options: { value: T; label: string; disabled?: boolean }[]; label: string; small?: boolean } = $props();
 
 	let x = $state(0);
 	let stretch = $state(0);
@@ -37,9 +37,16 @@
 		const d = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;
 		if (!d) return;
 		e.preventDefault();
-		const n = options[(idx + d + options.length) % options.length];
-		value = n.value;
-		(e.currentTarget as HTMLElement).querySelectorAll<HTMLElement>('button')[options.indexOf(n)]?.focus();
+		const len = options.length;
+		for (let step = 1; step <= len; step++) {
+			const nextIdx = (idx + d * step + len * step) % len;
+			const n = options[nextIdx];
+			if (!n.disabled) {
+				value = n.value;
+				(e.currentTarget as HTMLElement).querySelectorAll<HTMLElement>('button')[nextIdx]?.focus();
+				return;
+			}
+		}
 	}
 </script>
 
@@ -51,8 +58,9 @@
 			role="radio"
 			aria-checked={o.value === value}
 			tabindex={o.value === value ? 0 : -1}
+			disabled={o.disabled}
 			class:on={o.value === value}
-			onclick={() => (value = o.value)}>{o.label}</button
+			onclick={() => !o.disabled && (value = o.value)}>{o.label}</button
 		>
 	{/each}
 </div>
@@ -103,7 +111,11 @@
 		font-weight: 600;
 		color: var(--label);
 	}
-	button:not(.on):active {
+	button:disabled {
+		opacity: 0.38;
+		cursor: default;
+	}
+	button:not(.on):not(:disabled):active {
 		opacity: 0.5;
 	}
 	.sm button {

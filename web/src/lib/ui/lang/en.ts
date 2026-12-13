@@ -532,6 +532,7 @@ export const en: Record<keyof typeof de, string | ((v: V) => string)> = {
 	'editor.reload': 'Reload',
 	'editor.loadingCollections': 'Loading collections …',
 	'editor.readOnly': 'read only',
+	'editor.readOnlySendOnly': 'Read-only: can only send songs.',
 	'editor.friendStops': (v: V) => (toN(v.n) === 1 ? 'Plus 1 collection from friends. They manage it themselves.' : `Plus ${v.n} collections from friends. They manage them themselves.`),
 	'editor.inviteLater': 'One collection is enough if a friend brings the second: invite them after creating the fade.',
 
@@ -1287,6 +1288,7 @@ export const en: Record<keyof typeof de, string | ((v: V) => string)> = {
 	'tt.started': 'Restoring',
 	'tt.busy': 'Something is running in your library. This continues afterwards.',
 	'tt.done': (v: V) => `Brought back ${toN(v.n) === 1 ? '1 song' : `${v.n} songs`}${toN(v.removed) ? `, removed ${v.removed}` : ''}${toN(v.failed) ? `, ${v.failed} failed` : ''}`,
+	'tt.readOnlyNote': 'This collection is read-only. You can inspect earlier states, but Crossfade cannot restore songs into it.',
 	'lib.job.restore': 'Restoring',
 
 	// TIDAL and Deezer
@@ -1425,4 +1427,17 @@ export const en: Record<keyof typeof de, string | ((v: V) => string)> = {
 	'said.couldntRemove': 'couldn’t be removed',
 	'said.oldNotRemoved': 'couldn’t remove the old version',
 	'said.syncing': 'The fade is syncing right now.',
+	'said.readOnlySendOnly': '“{name}” is read-only and can only send.',
+	'said.readOnlyFollow': '“{name}” is read-only and cannot follow deletions.',
+	'said.readOnlyMove': '“{name}” is read-only and cannot remove sorted songs.',
+	'said.readOnlyEdit': '“{name}” is read-only and cannot be edited.',
+	'said.nowReadOnly': '“{name}” is now read-only and can’t receive changes. Change its direction to Sends.',
+	'said.spotifyUnreadable': 'Spotify doesn’t allow reading this playlist (it may be private, deleted, or owned by Spotify).',
+	'said.applePlaylistGone': 'This Apple Music playlist is no longer in your library.',
+	'said.ytmUnreadable': 'YouTube Music doesn’t allow reading this playlist (it may be private or deleted).',
+	'said.notifyAddressBlocked': 'This notification address is not allowed.',
+	'said.notifyPrivateBlocked': 'Private network notification addresses are not allowed.',
+	'said.notifyInvalid': 'Invalid notification settings.',
+	'said.notifyTimeout': 'Request timed out.',
+	'said.notifyUnreachable': 'Could not reach the notification server.',
 };

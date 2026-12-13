@@ -16,7 +16,7 @@
 	import { catalog as c, SERVICES } from './catalog.svelte.ts';
 
 	// One song of the library: where it is, in which version, in which fades.
-	type Ref = { service: Service; ref_id: string; track: TrackInfo | null; version: string | null; notes: string[]; collections: { source_id: number; name: string }[] };
+	type Ref = { service: Service; ref_id: string; track: TrackInfo | null; version: string | null; notes: string[]; collections: { source_id: number; name: string; editable?: boolean }[] };
 	let detail = $state<{ origin: TrackInfo; refs: Ref[]; lines: { id: number; name: string; color: string }[] } | null>(null);
 	let error = $state('');
 	const s = $derived(c.song);
@@ -81,6 +81,7 @@
 								<span class="tintc">{t('lib.addShort')}</span>
 							</button>
 						{:else}
+							{@const canRemove = refs.some((r) => r.collections.some((x) => (x.editable ?? c.sourceById.get(x.source_id)?.editable) !== false))}
 							{#each refs as r (r.ref_id)}
 								<div class="cell" style:--inset="68px">
 									{#if r.track}<HearButton track={r.track} size={40} />{/if}
@@ -91,9 +92,11 @@
 									</span>
 								</div>
 							{/each}
-							<button class="cell" onclick={() => ((c.songOpen = false), c.openRemove([s.id], svc))} disabled={!!app.catalogJob}>
-								<span class="grow danger">{t('lib.removeOn', { service: SERVICE_NAME[svc] })}</span>
-							</button>
+							{#if canRemove}
+								<button class="cell" onclick={() => ((c.songOpen = false), c.openRemove([s.id], svc))} disabled={!!app.catalogJob}>
+									<span class="grow danger">{t('lib.removeOn', { service: SERVICE_NAME[svc] })}</span>
+								</button>
+							{/if}
 						{/if}
 					</div>
 				</div>

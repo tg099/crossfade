@@ -61,7 +61,7 @@
 							<span class="grow">
 								<span class="b clip">{s.name}</span>
 								<span class="b t-foot clip" class:t-2={!s.error} class:danger={!!s.error}>
-									{said(s.error) ?? (s.scanned_at ? `${t('n.songs', { n: num(s.item_count ?? 0) })} · ${ago(s.scanned_at)}` : t('lib.notScanned'))}
+									{said(s.error) ?? (s.scanned_at ? `${t('n.songs', { n: num(s.item_count ?? 0) })} · ${ago(s.scanned_at)}` : t('lib.notScanned'))}{!s.editable ? ` · ${t('editor.readOnly')}` : ''}
 								</span>
 							</span>
 							<Switch bind:checked={() => s.included, (v) => set(s, v)} label={s.name} />

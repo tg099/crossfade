@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { untrack } from 'svelte';
 	import { SERVICE_NAME } from '#lib/format.ts';
 	import { api, del, post } from '#lib/api.ts';
 	import { app } from '#lib/state.svelte.ts';
@@ -20,7 +21,7 @@
 	const usable = $derived(app.connected.filter((s) => s.status !== 'error').map((s) => s.service));
 
 	let svc = $state<Service>('ytm');
-	let picked = $state<{ kind: Kind; id: string; name: string; create: boolean } | null>(null);
+	let picked = $state<{ kind: Kind; id: string; name: string; create: boolean; editable: boolean } | null>(null);
 	let role = $state<Role>('both');
 	let filter = $state('');
 	let collections = $state<Partial<Record<Service, CollectionInfo[]>>>({});
@@ -45,31 +46,46 @@
 	$effect(() => {
 		const r = inv?.request;
 		if (!ui.joinOpen || !r || picked || svc !== r.service) return;
-		if (r.create) picked = { kind: 'playlist', id: '', name: r.collection_name, create: true };
+		if (r.create) picked = { kind: 'playlist', id: '', name: r.collection_name, create: true, editable: true };
 		else {
 			const c = (collections[svc] ?? []).find((x) => x.kind === r.kind && x.name === r.collection_name);
-			if (c) picked = { kind: c.kind, id: c.id, name: c.name, create: false };
+			if (c) {
+				picked = { kind: c.kind, id: c.id, name: c.name, create: false, editable: c.editable };
+				if (!c.editable) role = 'send';
+			}
 		}
 	});
 	$effect(() => {
-		if (ui.joinOpen && usable.includes(svc)) load(svc);
+		const s = svc;
+		if (ui.joinOpen && usable.includes(s)) untrack(() => load(s));
 	});
 	$effect(() => {
 		if (lastSvc && lastSvc !== svc) picked = null;
 		lastSvc = svc;
 	});
 
-	async function load(s: Service) {
-		if (collections[s]) return;
+	let loadSeq = 0;
+	async function load(s: Service, refresh = false) {
+		const seq = ++loadSeq;
+		if (collections[s] && !refresh) {
+			loading = false;
+			error = '';
+			return;
+		}
 		loading = true;
 		error = '';
 		try {
-			collections[s] = await api<CollectionInfo[]>(`/api/services/${s}/collections`);
+			collections[s] = await api<CollectionInfo[]>(`/api/services/${s}/collections${refresh ? '?refresh=true' : ''}`);
 		} catch (e) {
-			error = (e as Error).message;
+			if (seq === loadSeq && svc === s) error = (e as Error).message;
 		} finally {
-			loading = false;
+			if (seq === loadSeq) loading = false;
 		}
+	}
+
+	function pickCol(c: CollectionInfo) {
+		picked = { kind: c.kind, id: c.id, name: c.name, create: false, editable: c.editable };
+		if (!c.editable) role = 'send';
 	}
 
 	const shown = $derived.by(() => {
@@ -78,10 +94,11 @@
 	});
 	const newName = $derived(filter.trim() || inv?.fade.name || t('editor.newPlaylist'));
 	const kindLabel = (k: Kind) => t(`kind.${k}`);
-	const ROLE_OPTS = $derived<{ value: Role; label: string }[]>([
+	const readOnly = $derived(!!picked && !picked.editable);
+	const ROLE_OPTS = $derived<{ value: Role; label: string; disabled?: boolean }[]>([
 		{ value: 'send', label: t('role.send') },
-		{ value: 'both', label: t('role.both') },
-		{ value: 'receive', label: t('role.receive') }
+		{ value: 'both', label: t('role.both'), disabled: readOnly },
+		{ value: 'receive', label: t('role.receive'), disabled: readOnly }
 	]);
 
 	async function join() {
@@ -93,8 +110,9 @@
 				kind: picked.kind,
 				collection_id: picked.id,
 				collection_name: picked.name,
-				role,
-				create: picked.create
+				role: readOnly ? 'send' : role,
+				create: picked.create,
+				editable: picked.editable
 			});
 			ui.joinOpen = false;
 			ui.say(t('join.asked', { name: inv.from.display_name }), 'users');
@@ -158,6 +176,7 @@
 					<label class="field filter">
 						<Glyph name="search" size={16} weight={2.2} />
 						<input bind:value={filter} placeholder={t('editor.filter')} autocomplete="off" />
+						<button type="button" class="refresh" onclick={() => load(svc, true)} aria-label={t('editor.reload')} disabled={loading}><Glyph name="refresh" size={16} weight={2.2} /></button>
 					</label>
 					{#if error}<p class="section-foot warn">{error}</p>{/if}
 					<div class="group list">
@@ -166,7 +185,7 @@
 						{/if}
 						{#each shown as c (c.kind + c.id)}
 							{@const on = !!picked && !picked.create && picked.kind === c.kind && picked.id === c.id}
-							<button class="cell" style:--inset="58px" aria-pressed={on} onclick={() => (picked = { kind: c.kind, id: c.id, name: c.name, create: false })}>
+							<button class="cell" style:--inset="58px" aria-pressed={on} onclick={() => pickCol(c)}>
 								<span class="tile-icon" style:background={c.kind === 'liked' ? 'var(--tile-pink)' : c.kind === 'library' ? 'var(--tile-grey)' : 'var(--tint-fill)'}>
 									<Glyph name={c.kind === 'liked' ? 'heart' : c.kind === 'library' ? 'library' : 'note'} size={17} weight={2.2} />
 								</span>
@@ -179,7 +198,7 @@
 						{/each}
 						{#if collections[svc]}
 							{@const on = !!picked?.create}
-							<button class="cell" style:--inset="58px" aria-pressed={on} onclick={() => (picked = { kind: 'playlist', id: '', name: newName, create: true })}>
+							<button class="cell" style:--inset="58px" aria-pressed={on} onclick={() => (picked = { kind: 'playlist', id: '', name: newName, create: true, editable: true })}>
 								<span class="add-ic"><Glyph name="plus" size={18} weight={2.6} /></span>
 								<span class="grow">{t('editor.newPlaylistNamed', { name: on && picked ? picked.name : newName })}</span>
 								{#if on}<span class="ok"><Glyph name="check" size={18} weight={2.6} /></span>{/if}
@@ -193,7 +212,7 @@
 					<div class="group pad">
 						<Segmented bind:value={role} options={ROLE_OPTS} label={t('join.direction')} />
 					</div>
-					<p class="section-foot">{t(`roleLong.${role}`)}</p>
+					<p class="section-foot">{readOnly ? t('editor.readOnlySendOnly') : t(`roleLong.${role}`)}</p>
 				</div>
 			{/if}
 
@@ -231,6 +250,14 @@
 	}
 	.filter {
 		margin-bottom: 10px;
+		padding-right: 6px;
+	}
+	.refresh {
+		display: grid;
+		place-items: center;
+		width: 32px;
+		height: 32px;
+		border-radius: 50%;
 	}
 	.pad {
 		padding: 10px;

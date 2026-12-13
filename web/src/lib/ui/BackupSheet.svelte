@@ -1,9 +1,10 @@
 <script lang="ts">
-	import { ApiError, api, del, post } from '#lib/api.ts';
+	import { ApiError, api, del, post, session } from '#lib/api.ts';
 	import Glyph from './Glyph.svelte';
 	import Sheet from './Sheet.svelte';
 	import SheetBar from './SheetBar.svelte';
 	import { i18n, num, t, type Key } from './i18n.svelte.ts';
+	import { said } from './said.ts';
 	import { ago, ui } from './ui.svelte.ts';
 
 	// Admin only: the database backups on the server, making one, downloading, restoring (also from a file).
@@ -95,9 +96,26 @@
 
 	/** the raw file as the request body: no form encoding needed on the server */
 	async function send(path: string, f: File): Promise<any> {
-		const res = await fetch(path, { method: 'POST', headers: { 'X-Crossfade': '1', 'Content-Type': 'application/octet-stream' }, body: f, credentials: 'same-origin' });
+		let res: Response;
+		try {
+			res = await fetch(path, { method: 'POST', headers: { 'X-Crossfade': '1', 'Content-Type': 'application/octet-stream' }, body: f, credentials: 'same-origin' });
+		} catch {
+			throw new ApiError(t('err.offline'), 0);
+		}
 		const body = await res.json().catch(() => null);
-		if (!res.ok) throw new ApiError(typeof body?.detail === 'string' ? body.detail : t('err.status', { status: res.status }), res.status);
+		if (!res.ok) {
+			if (res.status === 401) {
+				session.lost?.();
+				throw new ApiError(t('err.session'), 401);
+			}
+			const msg =
+				typeof body?.detail === 'string'
+					? said(body.detail)
+					: res.status >= 502 && res.status <= 504
+						? t('err.offline')
+						: t('err.status', { status: res.status });
+			throw new ApiError(msg, res.status);
+		}
 		return body;
 	}
 

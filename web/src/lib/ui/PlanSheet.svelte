@@ -74,7 +74,7 @@
 			{#if removes || held}<p class="note t-foot t-2">{t('plan.removeNote')}</p>{/if}
 		</div>
 		<div class="foot">
-			{#if held}
+			{#if held && fade.mine}
 				<button class="pb glass tint lq go" onclick={confirmHeld} disabled={!!fade.job}><Glyph name="check" size={18} weight={2.6} /> {t('plan.confirm')}</button>
 			{:else if preview && (adds || removes)}
 				<button class="pb glass tint lq go" onclick={run} disabled={!!fade.job}><Glyph name="refresh" size={18} weight={2.4} /> {t('plan.run')}</button>

@@ -49,6 +49,11 @@ class Updates {
 			/* only a convenience */
 		}
 	}
+
+	reset() {
+		this.state = null;
+		this.checking = false;
+	}
 }
 
 function read(): string | null {

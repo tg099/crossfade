@@ -14,7 +14,7 @@
 	const isPublic = $derived(PUBLIC.some((p) => page.url.pathname.startsWith(p)));
 
 	ui.loadCached();
-	app.boot();
+	app.boot().catch(() => {});
 
 	$effect(() => {
 		if (!app.ready) return;

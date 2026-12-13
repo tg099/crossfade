@@ -530,6 +530,7 @@ export const de = {
 	'editor.reload': 'Neu laden',
 	'editor.loadingCollections': 'Sammlungen werden geladen …',
 	'editor.readOnly': 'nur lesen',
+	'editor.readOnlySendOnly': 'Nur lesen: kann nur Songs senden.',
 	'editor.friendStops': (v: V) => (toN(v.n) === 1 ? 'Dazu kommt 1 Sammlung von Freunden. Die verwalten sie selbst.' : `Dazu kommen ${v.n} Sammlungen von Freunden. Die verwalten sie selbst.`),
 	'editor.inviteLater': 'Eine Sammlung reicht, wenn ein Freund die zweite beisteuert. Lad ihn nach dem Anlegen ein.',
 
@@ -1285,6 +1286,7 @@ export const de = {
 	'tt.started': 'Wiederherstellung läuft',
 	'tt.busy': 'In deiner Mediathek läuft gerade etwas. Danach geht es hier weiter.',
 	'tt.done': (v: V) => `${toN(v.n) === 1 ? '1 Song' : `${v.n} Songs`} zurückgeholt${toN(v.removed) ? `, ${v.removed} entfernt` : ''}${toN(v.failed) ? `, bei ${v.failed} hat es nicht geklappt` : ''}`,
+	'tt.readOnlyNote': 'Diese Sammlung lässt sich nur lesen. Du kannst dir frühere Stände ansehen, Crossfade kann dort aber nichts wiederherstellen.',
 	'lib.job.restore': 'Wird wiederhergestellt',
 
 	// TIDAL and Deezer
@@ -1423,4 +1425,17 @@ export const de = {
 	'said.couldntRemove': 'ließ sich nicht entfernen',
 	'said.oldNotRemoved': 'alte Version ließ sich nicht entfernen',
 	'said.syncing': 'Der Fade synchronisiert gerade.',
+	'said.readOnlySendOnly': '„{name}“ lässt sich nur lesen und kann nur senden.',
+	'said.readOnlyFollow': '„{name}“ lässt sich nur lesen und kann keine Löschungen übernehmen.',
+	'said.readOnlyMove': '„{name}“ lässt sich nur lesen und kann keine einsortierten Songs entfernen.',
+	'said.readOnlyEdit': '„{name}“ lässt sich nur lesen und nicht bearbeiten.',
+	'said.nowReadOnly': '„{name}“ lässt sich jetzt nur noch lesen und kann keine Änderungen mehr empfangen. Stell die Richtung auf „Sendet“.',
+	'said.spotifyUnreadable': 'Spotify erlaubt das Lesen dieser Playlist nicht (sie ist vielleicht privat, gelöscht oder von Spotify selbst).',
+	'said.applePlaylistGone': 'Diese Apple-Music-Playlist ist nicht mehr in deiner Mediathek.',
+	'said.ytmUnreadable': 'YouTube Music erlaubt das Lesen dieser Playlist nicht (sie ist vielleicht privat oder gelöscht).',
+	'said.notifyAddressBlocked': 'Diese Benachrichtigungs-Adresse ist nicht erlaubt.',
+	'said.notifyPrivateBlocked': 'Benachrichtigungs-Adressen im privaten Netzwerk sind nicht erlaubt.',
+	'said.notifyInvalid': 'Ungültige Benachrichtigungs-Einstellungen.',
+	'said.notifyTimeout': 'Zeitüberschreitung bei der Anfrage.',
+	'said.notifyUnreachable': 'Der Benachrichtigungs-Server war nicht erreichbar.',
 };

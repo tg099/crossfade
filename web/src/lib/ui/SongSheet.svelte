@@ -18,6 +18,7 @@
 	const fade = $derived(ui.song ? app.line(ui.song.fadeId) : null);
 	/** only the person a collection belongs to swaps versions in it */
 	const mine = (memberId: number) => fade?.members.find((m) => m.id === memberId)?.mine ?? true;
+	const stopEditable = (s: VersionStop) => s.editable !== false && (fade?.members.find((m) => m.id === s.member_id)?.editable ?? true);
 	let detail = $state<SongDetail | null>(null);
 	let picking = $state<number | null>(null);
 	let candidates = $state<TrackInfo[] | null>(null);
@@ -100,7 +101,7 @@
 									<span class="t-foot t-2 clip b">{meta(s.track)}{s.version ? ` · ${s.version}` : ''}</span>
 								</span>
 							</div>
-							{#if picking !== s.member_id && mine(s.member_id)}
+							{#if picking !== s.member_id && mine(s.member_id) && stopEditable(s)}
 								<button class="cell" onclick={() => pick(s)}><Glyph name="refresh" size={20} weight={2} /><span class="grow tintc">{t('song.choose')}</span></button>
 							{/if}
 						{:else}

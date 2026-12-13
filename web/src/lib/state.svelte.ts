@@ -1,11 +1,16 @@
 // Data of the signed-in user: fades, services, catalog jobs, live events from the server.
 import { api, ApiError, post, put, session } from './api.ts';
 import { SERVICE_NAME } from './format.ts';
+import { clearSongCache, player } from './player.svelte.ts';
 import type { Activity, AssistantWaiting, Board, CatalogFinished, CatalogJob, Friends, Job, Line, Member, Service, ServiceInfo, User } from './types.ts';
 import { num, t, type Key } from './ui/i18n.svelte.ts';
 import { said } from './ui/said.ts';
 import { clock, ui } from './ui/ui.svelte.ts';
+import { users } from './ui/users.svelte.ts';
 import { updates } from './updates.svelte.ts';
+
+/** hooks run on sign-out so module-level caches/drafts never leak to the next user in the same tab */
+export const onSignOut = new Set<() => void>();
 
 const FINISH: Record<string, Key> = {
 	ok: 'run.ok',
@@ -79,6 +84,8 @@ class AppState {
 			const s = await api<{ setup_needed: boolean; user: User | null }>('/api/auth/state');
 			this.setupNeeded = s.setup_needed;
 			if (s.user) await this.signedIn(s.user);
+		} catch (e) {
+			ui.fail(e);
 		} finally {
 			this.ready = true;
 		}
@@ -89,7 +96,7 @@ class AppState {
 		ui.applyPrefs(user.theme, user.lang);
 		if (user.must_change_password) return; // nothing else until the start password is replaced
 		this.expired = false;
-		await Promise.all([this.loadLines(), this.loadServices(), this.loadActivity(), this.loadFriends(), this.loadBoard(), this.loadAssistant()]);
+		await Promise.allSettled([this.loadLines(), this.loadServices(), this.loadActivity(), this.loadFriends(), this.loadBoard(), this.loadAssistant()]);
 		if (user.is_admin) updates.load();
 		this.connectEvents();
 	}
@@ -113,10 +120,17 @@ class AppState {
 		this.board = null;
 		this.friends = { friends: [], incoming: [], outgoing: [], invites: [] };
 		this.assistantWaiting = [];
+		this.finished = null;
 		this.catalogJob = null;
+		this.catalogFinished = null;
 		this.linesLoaded = false;
 		this.#events?.close();
 		this.#events = null;
+		updates.reset();
+		users.reset();
+		player.close();
+		clearSongCache();
+		for (const fn of onSignOut) fn();
 	}
 
 	async loadLines() {
@@ -221,7 +235,7 @@ class AppState {
 		let opened = false;
 		es.onopen = () => {
 			if (opened) {
-				this.loadLines();
+				this.loadLines().catch(() => {});
 				this.loadServices().catch(() => {});
 				this.loadFriends();
 				this.loadActivity();
@@ -249,7 +263,7 @@ class AppState {
 			if (ev.type === 'social') {
 				this.loadFriends();
 				this.loadBoard();
-				if (ev.what === 'fades') this.loadLines();
+				if (ev.what === 'fades') this.loadLines().catch(() => {});
 				return;
 			}
 			if (ev.type !== 'job') return;
@@ -274,7 +288,7 @@ class AppState {
 					this.loadActivity();
 					this.loadBoard();
 				}
-				if (st === 'auth_error') this.loadServices();
+				if (st === 'auth_error') this.loadServices().catch(() => {});
 			}
 		};
 		es.onerror = () => {
@@ -310,7 +324,7 @@ class AppState {
 			ui.say(t('reorder.done', { n: s.moved ?? 0, failed: s.failed ?? 0 }), 'check', f.status === 'ok' ? 'good' : 'info');
 		else if (f.status === 'stopped') ui.say(t('reorder.done', { n: s.moved ?? 0, failed: 0 }), 'pause', 'info');
 		else ui.say(said(f.message) ?? t('err.generic'), 'alert', 'fault');
-		if (f.status === 'auth_error') this.loadServices();
+		if (f.status === 'auth_error') this.loadServices().catch(() => {});
 	}
 
 	#onCatalog(ev: any) {
@@ -334,8 +348,8 @@ class AppState {
 		if (f.action === 'add' && r.pause) text = `${text}. ${said(r.pause)}`;
 		const tone = f.status === 'ok' ? 'good' : f.status === 'stopped' || f.status === 'partial' ? 'info' : 'fault';
 		ui.say(text, tone === 'fault' ? 'alert' : 'check', tone);
-		if (f.status === 'auth_error' || f.status === 'partial') this.loadServices();
-		if (f.action === 'restore' && (f.status === 'ok' || f.status === 'partial')) this.loadLines();
+		if (f.status === 'auth_error' || f.status === 'partial') this.loadServices().catch(() => {});
+		if (f.action === 'restore' && (f.status === 'ok' || f.status === 'partial')) this.loadLines().catch(() => {});
 	}
 
 	/** kept for older call sites: one way to give feedback */

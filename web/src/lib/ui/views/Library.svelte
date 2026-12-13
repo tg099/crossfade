@@ -88,12 +88,15 @@
 		);
 	}
 
+	const canRemoveSong = (s: CatalogSong) => s.in.some(([src]) => c.sourceById.get(src)?.editable !== false);
+	const canRemoveSelected = $derived(selectedSongs.some(canRemoveSong));
+
 	function songMenu(s: CatalogSong) {
 		const m = trackMenu(c.track(s));
 		m.items.push(
 			{ label: t('lib.add'), icon: 'plus', run: () => c.openAdd([s.id]) },
 			{ label: t('lib.select'), icon: 'check', run: () => ((c.selecting = true), c.selected.add(s.id)) },
-			{ label: t('lib.remove'), icon: 'trash', role: 'destructive', run: () => c.openRemove([s.id]) }
+			...(canRemoveSong(s) ? [{ label: t('lib.remove'), icon: 'trash' as const, role: 'destructive' as const, run: () => c.openRemove([s.id]) }] : [])
 		);
 		return m;
 	}
@@ -319,7 +322,7 @@
 		<div class="selbar glass strong">
 			<span class="t-sub grow clip">{t('lib.selected', { n: num(c.selected.size) })}</span>
 			<button class="gbtn glass lq" disabled={!c.selected.size || !!job} onclick={() => c.openAdd([...c.selected])} aria-label={t('lib.addShort')}><Glyph name="plus" size={16} weight={2.4} /><span class="sl">{t('lib.addShort')}</span></button>
-			<button class="gbtn glass lq" disabled={!c.selected.size || !!job} onclick={() => c.openRemove([...c.selected])} aria-label={t('lib.removeShort')}><Glyph name="trash" size={16} weight={2.2} /><span class="sl">{t('lib.removeShort')}</span></button>
+			<button class="gbtn glass lq" disabled={!c.selected.size || !!job || !canRemoveSelected} onclick={() => c.openRemove([...c.selected])} aria-label={t('lib.removeShort')}><Glyph name="trash" size={16} weight={2.2} /><span class="sl">{t('lib.removeShort')}</span></button>
 			<button class="gbtn round glass lq" disabled={!c.selected.size} onclick={() => exportSongs(selectedSongs)} aria-label={t('lib.export')}><Glyph name="external" size={16} weight={2.2} /></button>
 		</div>
 	{/if}

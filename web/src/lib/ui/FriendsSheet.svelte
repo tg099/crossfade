@@ -23,17 +23,17 @@
 	});
 
 	// ranking among friends: on by default, anyone can opt out
-	let share = $state(app.user?.share_stats ?? true);
-	$effect(() => {
-		const want = share;
+	async function setShare(want: boolean) {
 		if (!app.user || want === app.user.share_stats) return;
-		put('/api/auth/me', { share_stats: want })
-			.then(() => {
-				if (app.user) app.user.share_stats = want;
-				app.loadBoard();
-			})
-			.catch(() => (share = !want));
-	});
+		const prev = app.user.share_stats;
+		app.user.share_stats = want;
+		try {
+			await put('/api/auth/me', { share_stats: want });
+			app.loadBoard();
+		} catch {
+			if (app.user) app.user.share_stats = prev;
+		}
+	}
 
 	async function ask() {
 		const name = username.trim();
@@ -194,7 +194,7 @@
 			<div class="group">
 				<div class="cell">
 					<span class="grow">{t('board.share')}</span>
-					<Switch bind:checked={share} label={t('board.share')} />
+					<Switch bind:checked={() => app.user?.share_stats ?? true, setShare} label={t('board.share')} />
 				</div>
 			</div>
 			<p class="section-foot">{t('board.shareHint')}</p>

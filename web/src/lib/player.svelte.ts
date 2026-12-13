@@ -104,12 +104,14 @@ class PlayerState {
 	}
 
 	pause() {
+		if (!this.source) this.#seq++;
 		if (this.source?.kind === 'audio') this.#audio?.pause();
 		else if (this.source?.kind === 'youtube') this.#yt('pauseVideo');
 		this.status = 'paused';
 	}
 
 	resume() {
+		if (!this.source && this.track) return void this.play(this.track);
 		if (this.status === 'ended') this.seek(0);
 		if (this.source?.kind === 'audio') this.#audio?.play().catch(() => {});
 		else if (this.source?.kind === 'youtube') this.#yt('playVideo');
@@ -236,6 +238,9 @@ export const player = new PlayerState();
 
 // songs known only by id (history, fade lists, the home shelf): the server picks a version with a sample
 const songCache = new Map<number, Promise<PlayableTrack | null>>();
+export function clearSongCache() {
+	songCache.clear();
+}
 export function songTrack(songId: number): Promise<PlayableTrack | null> {
 	let p = songCache.get(songId);
 	if (!p) {

@@ -79,7 +79,7 @@
 					data: { track: it.track, candidates: it.candidates, reason: it.reason }
 				} as Issue);
 			} else if (it.kind === 'change') {
-				const { kind: _k, song_id: _s, ...c } = it;
+				const { kind: _k, ...c } = it;
 				l.changes.unshift({ id: -n, ...c } as Change);
 			}
 		}
@@ -134,9 +134,19 @@
 		api<Stats>(`/api/lines/${id}/stats`).then((s) => (stats = s), () => {});
 		if (tab === 'songs') loadSongs();
 	}
+	let songSeq = 0;
 	async function loadSongs() {
-		songs = await api(`/api/lines/${id}/songs?limit=300&q=${encodeURIComponent(songQuery)}`);
-		if (songMode === 'versions') loadAudit();
+		const seq = ++songSeq;
+		const q = songQuery;
+		const fadeId = id;
+		try {
+			const res = await api<{ total: number; items: any[] }>(`/api/lines/${fadeId}/songs?limit=300&q=${encodeURIComponent(q)}`);
+			if (seq !== songSeq || fadeId !== id) return;
+			songs = res;
+			if (songMode === 'versions') loadAudit().catch(() => {});
+		} catch {
+			// keep previous list on transient failure
+		}
 	}
 	async function loadAudit() {
 		audit = await api<VersionAuditEntry[]>(`/api/lines/${id}/versions`);
@@ -154,25 +164,26 @@
 		if (f && f.line_id === id)
 			untrack(() => {
 				holdLive = !!live;
-				loadAll().finally(() => {
-					live = null;
-					holdLive = false;
-				});
+				loadAll()
+					.catch(() => {})
+					.finally(() => {
+						live = null;
+						holdLive = false;
+					});
 			});
 	});
 	// a version was swapped in the song sheet
 	$effect(() => {
 		if (ui.songChanged) untrack(() => tab === 'songs' && loadSongs());
 	});
-	let songTimer: ReturnType<typeof setTimeout>;
 	$effect(() => {
 		songQuery;
 		if (tab !== 'songs') return;
-		clearTimeout(songTimer);
-		songTimer = setTimeout(loadSongs, 250);
+		const timer = setTimeout(loadSongs, 250);
+		return () => clearTimeout(timer);
 	});
 	$effect(() => {
-		if (tab === 'songs' && songMode === 'versions' && audit === null) untrack(loadAudit);
+		if (tab === 'songs' && songMode === 'versions' && audit === null) untrack(() => loadAudit().catch(() => {}));
 	});
 
 	// ---------------------------------------------------------------- unsure songs
@@ -206,7 +217,7 @@
 	const reorderOwn = $derived(
 		!fade || fade.members.length < 2
 			? []
-			: fade.members.filter((m) => m.mine && (m.kind === 'liked' || (m.kind === 'playlist' && m.role === 'receive' && likesSend)))
+			: fade.members.filter((m) => m.mine && m.editable && (m.kind === 'liked' || (m.kind === 'playlist' && m.role === 'receive' && likesSend)))
 	);
 	const reorderable = $derived(reorderOwn.length > 0);
 	async function startReorder() {
@@ -245,7 +256,7 @@
 	const roleIcon = (r: string) => (r === 'both' ? 'both' : r === 'send' ? 'right' : 'left');
 	const fault = $derived(fade?.members.find((m) => memberFault(m)));
 	const isNew = $derived(fade && !fade.last_run_at && !fade.job);
-	const interchange = $derived(fade?.warnings.filter((w) => w.kind === 'interchange') ?? []);
+	const notices = $derived(fade?.warnings.filter((w) => w.kind === 'interchange' || w.kind === 'read_only') ?? []);
 	const STATE_KEY = { ok: 'songs.ok', pending: 'songs.pending', excluded: 'songs.excluded', missing: 'songs.missing' } as const;
 
 	// ---------------------------------------------------------------- sharing with friends
@@ -296,11 +307,16 @@
 	let reqFor = $state<Invite | null>(null);
 	let reqBtn: HTMLButtonElement | undefined = $state();
 	let reqOpen = $state(false);
-	const askedRole = (inv: Invite) => reqRole[inv.id] ?? inv.request!.role;
+	const askedRole = (inv: Invite): Role => (inv.request!.editable === false ? 'send' : (reqRole[inv.id] ?? inv.request!.role));
 	async function approve(inv: Invite) {
 		try {
 			const role = askedRole(inv);
-			applyLine(await post<Line>(`/api/lines/${id}/invites/${inv.id}/approve`, { role, follow_deletions: role === 'send' && inv.request!.follow_deletions }));
+			applyLine(
+				await post<Line>(`/api/lines/${id}/invites/${inv.id}/approve`, {
+					role,
+					follow_deletions: inv.request!.editable !== false && role === 'send' && inv.request!.follow_deletions
+				})
+			);
 			app.loadFriends();
 			ui.say(t('share.approved', { name: inv.user.display_name }), 'users');
 		} catch (e) {
@@ -341,9 +357,10 @@
 		roleOpen = true;
 	}
 	async function setRole(m: Member, role: Role) {
-		if (role === m.role) return;
+		const follow = m.editable ? m.follow_deletions : false;
+		if (role === m.role && follow === m.follow_deletions) return;
 		try {
-			applyLine(await put<Line>(`/api/lines/${id}/members/${m.id}`, { role, follow_deletions: m.follow_deletions }));
+			applyLine(await put<Line>(`/api/lines/${id}/members/${m.id}`, { role, follow_deletions: follow }));
 		} catch (e) {
 			ui.fail(e);
 		}
@@ -434,8 +451,8 @@
 					</section>
 				{/if}
 
-				{#each interchange as w}
-					<p class="notice t-foot">{w.text}</p>
+				{#each notices as w}
+					<p class="notice t-foot">{said(w.text)}</p>
 				{/each}
 				{#if fade.last_summary?.vanishing && !fade.job}
 					<p class="notice t-foot">{t('fade.vanishing', { n: fade.last_summary.vanishing })}</p>
@@ -488,6 +505,8 @@
 							{@const others = (app.interchanges.get(`${m.account_id}:${m.kind}:${m.collection_id}`) ?? []).filter((o) => o.id !== fade.id)}
 							{@const sorted = m.role !== 'send' && !!m.rule}
 							{@const handsOff = m.role !== 'receive' && m.move_sorted}
+							{@const degraded = !m.editable && (m.role !== 'send' || m.follow_deletions)}
+							{@const canPickRole = (fade.mine ? (!m.mine || degraded) : m.mine) && (m.editable || degraded)}
 							<li class="stop" class:first={i === 0} class:last={i === fade.members.length - 1}>
 								<span class="rail" aria-hidden="true">
 									<span class="rseg up"></span>
@@ -504,9 +523,10 @@
 										<span class="t-foot t-2 clip block">
 											{memberFault(m) ?? `${SERVICE_NAME[m.service]} · ${m.initialized && m.item_count != null ? t(m.kind === 'liked' ? 'n.likes' : 'n.songs', { n: m.item_count }) : t(`kind.${m.kind}`)}`}
 										</span>
-										{#if m.unmatched || m.pending || others.length || follows(m) || !m.mine || sorted || handsOff}
+										{#if m.unmatched || m.pending || others.length || follows(m) || !m.mine || !m.editable || sorted || handsOff}
 											<span class="m-tags">
 												{#if !m.mine}<span class="tag accent"><Glyph name="user" size={11} weight={2.6} /> {m.user_name}</span>{/if}
+												{#if !m.editable}<span class="tag">{t('editor.readOnly')}</span>{/if}
 												{#if sorted}<span class="tag accent rule-tag" title={ruleText(m.rule)}><Glyph name="filter" size={11} weight={2.6} /> <span class="clip">{ruleText(m.rule)}</span></span>{/if}
 												{#if handsOff}<span class="tag">{t('member.handsOff')}</span>{/if}
 												{#if follows(m)}<span class="tag">{t('member.follows')}</span>{/if}
@@ -521,14 +541,14 @@
 											<Glyph name="history" size={17} weight={2.2} />
 										</button>
 									{/if}
-									{#if fade.mine ? !m.mine : m.mine}
-										<button class="role t-foot press" title={fade.mine ? t('share.theirDirection', { name: m.user_name }) : t('share.yourDirection')} aria-haspopup="menu" onclick={(e) => chooseRole(m, e.currentTarget)}>
+									{#if canPickRole}
+										<button class="role t-foot press" title={fade.mine && !m.mine ? t('share.theirDirection', { name: m.user_name }) : t('share.yourDirection')} aria-haspopup="menu" onclick={(e) => chooseRole(m, e.currentTarget)}>
 											<Glyph name={roleIcon(m.role)} size={13} weight={2.4} />
 											{t(`role.${m.role}`)}
 											<Glyph name="updown" size={11} weight={2.4} />
 										</button>
 									{:else}
-										<span class="role t-foot" title={t(`roleLong.${m.role}`)}>
+										<span class="role t-foot" title={!m.editable ? t('editor.readOnlySendOnly') : t(`roleLong.${m.role}`)}>
 											<Glyph name={roleIcon(m.role)} size={13} weight={2.4} />
 											{t(`role.${m.role}`)}
 										</span>
@@ -577,13 +597,20 @@
 										<ServiceMark service={r.service} size={28} />
 										<span class="grow">
 											<span class="clip block">{t('share.wants', { name: inv.user.display_name })}</span>
-											<span class="t-foot t-2 clip block">{r.create ? t('share.newList', { name: r.collection_name }) : r.collection_name} · {SERVICE_NAME[r.service]}</span>
+											<span class="t-foot t-2 clip block">{r.create ? t('share.newList', { name: r.collection_name }) : r.collection_name} · {SERVICE_NAME[r.service]}{r.editable === false ? ` · ${t('editor.readOnly')}` : ''}</span>
 										</span>
-										<button class="role t-foot press" title={t('share.theirDirection', { name: inv.user.display_name })} aria-haspopup="menu" onclick={(e) => ((reqFor = inv), (reqBtn = e.currentTarget), (reqOpen = true))}>
-											<Glyph name={roleIcon(askedRole(inv))} size={13} weight={2.4} />
-											{t(`role.${askedRole(inv)}`)}
-											<Glyph name="updown" size={11} weight={2.4} />
-										</button>
+										{#if r.editable === false}
+											<span class="role t-foot" title={t('editor.readOnlySendOnly')}>
+												<Glyph name="right" size={13} weight={2.4} />
+												{t('role.send')}
+											</span>
+										{:else}
+											<button class="role t-foot press" title={t('share.theirDirection', { name: inv.user.display_name })} aria-haspopup="menu" onclick={(e) => ((reqFor = inv), (reqBtn = e.currentTarget), (reqOpen = true))}>
+												<Glyph name={roleIcon(askedRole(inv))} size={13} weight={2.4} />
+												{t(`role.${askedRole(inv)}`)}
+												<Glyph name="updown" size={11} weight={2.4} />
+											</button>
+										{/if}
 									</div>
 									<div class="req-actions">
 										<button class="pb pb-small glass lq" onclick={() => reject(inv)}>{t('share.reject')}</button>
@@ -805,8 +832,10 @@
 		<Menu
 			bind:open={roleOpen}
 			anchor={roleBtn}
-			label={fade.mine && roleFor ? t('share.theirDirection', { name: roleFor.user_name }) : t('share.yourDirection')}
-			items={(['send', 'both', 'receive'] as Role[]).map((r) => ({ label: t(`role.${r}`), checked: roleFor?.role === r, run: () => roleFor && setRole(roleFor, r) }))}
+			label={fade.mine && roleFor && !roleFor.mine ? t('share.theirDirection', { name: roleFor.user_name }) : t('share.yourDirection')}
+			items={(['send', 'both', 'receive'] as Role[])
+				.filter((r) => roleFor?.editable !== false || r === 'send')
+				.map((r) => ({ label: t(`role.${r}`), checked: roleFor?.role === r && !(roleFor?.editable === false && roleFor?.follow_deletions), run: () => roleFor && setRole(roleFor, r) }))}
 		/>
 		<Menu
 			bind:open={reqOpen}

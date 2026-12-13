@@ -40,8 +40,9 @@
 		const col = c.collator;
 		if (facet === 'source')
 			out.sort((a, b) => {
-				const sa = c.sourceById.get(+a.key)!,
-					sb = c.sourceById.get(+b.key)!;
+				const sa = c.sourceById.get(+a.key),
+					sb = c.sourceById.get(+b.key);
+				if (!sa || !sb) return sa ? -1 : sb ? 1 : col.compare(a.label, b.label);
 				return col.compare(sa.service, sb.service) || kindRank(sa) - kindRank(sb) || col.compare(a.label, b.label);
 			});
 		else if (facet === 'line') out.sort((a, b) => (order.get(+a.key) ?? 0) - (order.get(+b.key) ?? 0));

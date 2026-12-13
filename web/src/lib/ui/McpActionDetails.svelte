@@ -11,6 +11,9 @@
 	type Detail = { state: string; preview: unknown; result: unknown };
 	let detail = $state<Detail | null>(null);
 	let previewOpen = $state(untrack(() => startOpen));
+	$effect(() => {
+		if (startOpen) previewOpen = true;
+	});
 	let resultOpen = $state(false);
 	let loading = $state(false);
 	let error = $state('');

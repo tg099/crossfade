@@ -148,9 +148,9 @@ class UI {
 		this.toast = { id: Date.now(), text, icon, tone, undo };
 		this.#toastTimer = window.setTimeout(() => (this.toast = null), undo ? 5000 : tone === 'fault' ? 7000 : 3200);
 	}
-	fail(e: unknown) {
+	fail = (e: unknown) => {
 		this.say((e as Error)?.message || t('err.generic'), 'alert', 'fault');
-	}
+	};
 
 	edit(id: number | 0, template: Template = null) {
 		this.editing = id;

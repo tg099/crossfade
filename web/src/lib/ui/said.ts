@@ -39,7 +39,20 @@ export const SAID: [RegExp, Key][] = [
 	[/^matched by hand$/, 'said.matchedByHand'],
 	[/^couldn't be removed$/, 'said.couldntRemove'],
 	[/^couldn't remove the old version$/, 'said.oldNotRemoved'],
-	[/^The fade is syncing right now\.$/, 'said.syncing']
+	[/^The fade is syncing right now\.$/, 'said.syncing'],
+	[/^“(?<name>.+)” is read-only and can only send\.$/, 'said.readOnlySendOnly'],
+	[/^“(?<name>.+)” is read-only and cannot follow deletions\.$/, 'said.readOnlyFollow'],
+	[/^“(?<name>.+)” is read-only and cannot remove sorted songs\.$/, 'said.readOnlyMove'],
+	[/^“(?<name>.+)” is read-only and cannot be edited\.$/, 'said.readOnlyEdit'],
+	[/^“(?<name>.+)” is now read-only and can't receive changes\. Change its direction to Sends\.$/, 'said.nowReadOnly'],
+	[/^Spotify doesn't allow reading this playlist \(it may be private, deleted, or owned by Spotify\)\.$/, 'said.spotifyUnreadable'],
+	[/^This Apple Music playlist is no longer in your library\.$/, 'said.applePlaylistGone'],
+	[/^YouTube Music doesn't allow reading this playlist \(it may be private or deleted\)\.$/, 'said.ytmUnreadable'],
+	[/^This notification address is not allowed\.$/, 'said.notifyAddressBlocked'],
+	[/^Private network notification addresses are not allowed\.$/, 'said.notifyPrivateBlocked'],
+	[/^Invalid notification settings\.$/, 'said.notifyInvalid'],
+	[/^Request timed out\.$/, 'said.notifyTimeout'],
+	[/^Could not reach the notification server\.$/, 'said.notifyUnreachable']
 ];
 
 /** a server message in the person's language, when it is one Crossfade says itself */

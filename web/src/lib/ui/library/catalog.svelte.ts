@@ -4,7 +4,7 @@ import { SvelteSet } from 'svelte/reactivity';
 import { api, post } from '#lib/api.ts';
 import { canPlay } from '#lib/player.svelte.ts';
 import { indexEntry, search } from '#lib/search.ts';
-import { app } from '#lib/state.svelte.ts';
+import { app, onSignOut } from '#lib/state.svelte.ts';
 import type { Catalog, CatalogSong, CatalogSource, Cleanup, Service, TrackInfo } from '#lib/types.ts';
 import { i18n } from '../i18n.svelte.ts';
 import { ui } from '../ui.svelte.ts';
@@ -82,6 +82,10 @@ class CatalogState {
 			this.loadCleanup();
 			const ids = new Set(d.songs.map((s) => s.id));
 			for (const id of [...this.selected]) if (!ids.has(id)) this.selected.delete(id);
+			const srcIds = new Set(d.sources.map((s) => String(s.id)));
+			const lineIds = new Set(d.lines.map((l) => String(l.id)));
+			if (this.picked.source.some((k) => !srcIds.has(k))) this.picked.source = this.picked.source.filter((k) => srcIds.has(k));
+			if (this.picked.line.some((k) => !lineIds.has(k))) this.picked.line = this.picked.line.filter((k) => lineIds.has(k));
 		} catch (e) {
 			this.error = (e as Error).message;
 		} finally {
@@ -264,6 +268,23 @@ class CatalogState {
 		a.click();
 		setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 	}
+	reset() {
+		this.data = null;
+		this.error = '';
+		this.loading = false;
+		this.#lastFinished = 0;
+		this.query = '';
+		this.resetFilters();
+		this.sort = 'artist';
+		this.selecting = false;
+		this.selected.clear();
+		this.filterOpen = this.sourcesOpen = this.songOpen = this.addOpen = this.removeOpen = this.cleanupOpen = false;
+		this.song = null;
+		this.cleanup = null;
+		this.target = [];
+		this.targetService = null;
+	}
 }
 
 export const catalog = new CatalogState();
+onSignOut.add(() => catalog.reset());

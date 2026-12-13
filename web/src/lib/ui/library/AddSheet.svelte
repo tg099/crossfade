@@ -34,6 +34,10 @@
 		const liked = sources.find((s) => s.kind === 'liked') ?? sources[0];
 		target = liked ? String(liked.id) : 'new';
 	}
+	$effect(() => {
+		if (!c.addOpen || !service) return;
+		if (target !== 'new' && !sources.some((s) => String(s.id) === target)) pickDefault();
+	});
 	const already = $derived(target && target !== 'new' ? songs.filter((s) => s.in.some(([src]) => src === +target)).length : 0);
 	const toSearch = $derived(service ? songs.filter((s) => !c.presence(s).has(service!)).length : 0);
 	const valid = $derived(!!service && (target === 'new' ? !!name.trim() : !!target) && !busy && !app.catalogJob);

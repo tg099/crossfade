@@ -9,5 +9,9 @@ class Users {
 		this.list = await api<AdminUser[]>('/api/admin/users');
 		this.loaded = true;
 	}
+	reset() {
+		this.list = [];
+		this.loaded = false;
+	}
 }
 export const users = new Users();

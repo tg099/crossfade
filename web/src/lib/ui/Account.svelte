@@ -18,7 +18,7 @@
 	import SheetBar from './SheetBar.svelte';
 	import ThemePicker from './ThemePicker.svelte';
 	import { userHue } from './artcolor.ts';
-	import { i18n, t, type LangPref } from './i18n.svelte.ts';
+	import { i18n, t } from './i18n.svelte.ts';
 	import { ago, ui } from './ui.svelte.ts';
 
 	// Your account: profile, your services, appearance, language. Admins also manage users here.
@@ -54,11 +54,6 @@
 			ui.fail(e);
 		}
 	}
-
-	let lang = $state<LangPref>(i18n.pref);
-	$effect(() => {
-		if (lang !== i18n.pref) ui.setLang(lang);
-	});
 
 	function signOut() {
 		ui.ask = {
@@ -162,7 +157,7 @@
 				<div class="section-head"><span class="caps">{t('account.language')}</span></div>
 				<div class="group pad">
 					<Segmented
-						bind:value={lang}
+						bind:value={() => i18n.pref, (l) => ui.setLang(l)}
 						label={t('account.language')}
 						options={[
 							{ value: 'system', label: t('lang.system') },

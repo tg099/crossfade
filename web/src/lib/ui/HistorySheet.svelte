@@ -13,11 +13,11 @@
 
 	// Time travel: earlier states of your own collections. Pick a collection, a point in time, see
 	// what is gone since then and bring it back – or the whole state exactly as it was.
-	type Coll = { account_id: number; service: Service; kind: Kind; collection_id: string; name: string; snapshots: number; first: number; last_seen: number; count: number; fades: number };
+	type Coll = { account_id: number; service: Service; kind: Kind; collection_id: string; name: string; snapshots: number; first: number; last_seen: number; count: number; fades: number; editable?: boolean };
 	type Snap = { id: number; taken_at: number; last_seen: number; count: number; origin: string; added: number | null; removed: number | null };
-	type Timeline = { name: string; service: Service; fades: number; snapshots: Snap[] };
+	type Timeline = { name: string; service: Service; fades: number; snapshots: Snap[]; editable?: boolean };
 	type Song = { ref: string; song_id: number | null; title: string; artist: string; album: string; artwork: string | null; service: Service };
-	type Detail = { id: number; taken_at: number; count: number; service: Service; latest: { id: number; taken_at: number; last_seen: number }; missing: Song[]; extra: Song[] };
+	type Detail = { id: number; taken_at: number; count: number; service: Service; latest: { id: number; taken_at: number; last_seen: number }; missing: Song[]; extra: Song[]; editable?: boolean };
 
 	let list = $state<Coll[] | null>(null);
 	let tl = $state<Timeline | null>(null);
@@ -106,6 +106,7 @@
 		};
 	}
 	const title = $derived(detail ? when(detail.taken_at) : tl ? tl.name : t('tt.title'));
+	const editable = $derived((detail?.editable ?? tl?.editable) !== false);
 </script>
 
 <Sheet bind:open={ui.historyOpen} label={t('tt.title')} onclosed={closed}>
@@ -118,7 +119,7 @@
 			<div class="hero">
 				<ServiceMark service={detail.service} size={44} />
 				<p class="t-headline">{tl.name}</p>
-				<p class="t-sub t-2">{t('tt.then', { count: countLabel(kind, detail.count) })}</p>
+				<p class="t-sub t-2">{t('tt.then', { count: countLabel(kind, detail.count) })}{#if !editable} · {t('editor.readOnly')}{/if}</p>
 			</div>
 			{#if nothing}
 				<p class="intro t-sub t-2 center">{t('tt.same')}</p>
@@ -127,31 +128,42 @@
 					<div class="section">
 						<div class="section-head">
 							<span class="caps">{t('tt.missing', { n: detail.missing.length })}</span>
-							<button class="text-btn t-sub" onclick={() => (picked = picked.size === detail!.missing.length ? new Set() : new Set(detail!.missing.map((x) => x.ref)))}>
-								{picked.size === detail.missing.length ? t('lib.selectNone') : t('lib.selectAllShort')}
-							</button>
+							{#if editable}
+								<button class="text-btn t-sub" onclick={() => (picked = picked.size === detail!.missing.length ? new Set() : new Set(detail!.missing.map((x) => x.ref)))}>
+									{picked.size === detail.missing.length ? t('lib.selectNone') : t('lib.selectAllShort')}
+								</button>
+							{/if}
 						</div>
 						<ul class="group">
 							{#each showAll.missing ? detail.missing : detail.missing.slice(0, LIMIT) as s (s.ref)}
-								<li>
-									<button class="cell" style:--inset="74px" onclick={() => toggle(s.ref)} aria-pressed={picked.has(s.ref)}>
+								{#if editable}
+									<li>
+										<button class="cell" style:--inset="74px" onclick={() => toggle(s.ref)} aria-pressed={picked.has(s.ref)}>
+											<Cover src={s.artwork} seed={s.ref} size={44} song={s.song_id} />
+											<span class="grow"><span class="b clip">{s.title}</span><span class="b t-foot t-2 clip">{s.artist}</span></span>
+											<span class="pick" class:on={picked.has(s.ref)} aria-hidden="true">{#if picked.has(s.ref)}<Glyph name="check" size={14} weight={3} />{/if}</span>
+										</button>
+									</li>
+								{:else}
+									<li class="cell" style:--inset="74px">
 										<Cover src={s.artwork} seed={s.ref} size={44} song={s.song_id} />
 										<span class="grow"><span class="b clip">{s.title}</span><span class="b t-foot t-2 clip">{s.artist}</span></span>
-										<span class="pick" class:on={picked.has(s.ref)} aria-hidden="true">{#if picked.has(s.ref)}<Glyph name="check" size={14} weight={3} />{/if}</span>
-									</button>
-								</li>
+									</li>
+								{/if}
 							{/each}
 							{#if detail.missing.length > LIMIT && !showAll.missing}
 								<li><button class="cell" onclick={() => (showAll.missing = true)}><span class="grow tintc">{t('tt.showAll', { n: detail.missing.length })}</span></button></li>
 							{/if}
 						</ul>
-						<div class="actions">
-							<button class="pb glass tint lq" onclick={() => start('missing')} disabled={busy || !picked.size || !!app.catalogJob}>
-								<Glyph name="undo" size={18} weight={2.4} />
-								{t('tt.bringBack', { n: picked.size })}
-							</button>
-						</div>
-						<p class="section-foot">{tl.fades ? t('tt.fadeNote', { n: tl.fades }) : t('tt.missingFoot')}</p>
+						{#if editable}
+							<div class="actions">
+								<button class="pb glass tint lq" onclick={() => start('missing')} disabled={busy || !picked.size || !!app.catalogJob}>
+									<Glyph name="undo" size={18} weight={2.4} />
+									{t('tt.bringBack', { n: picked.size })}
+								</button>
+							</div>
+							<p class="section-foot">{tl.fades ? t('tt.fadeNote', { n: tl.fades }) : t('tt.missingFoot')}</p>
+						{/if}
 					</div>
 				{/if}
 				{#if detail.extra.length}
@@ -170,21 +182,25 @@
 						</ul>
 					</div>
 				{/if}
-				<div class="section">
-					<div class="group">
-						<button class="cell center" onclick={exact} disabled={busy || !!app.catalogJob}><span class="grow tintc">{t('tt.exact')}</span></button>
+				{#if editable}
+					<div class="section">
+						<div class="group">
+							<button class="cell center" onclick={exact} disabled={busy || !!app.catalogJob}><span class="grow tintc">{t('tt.exact')}</span></button>
+						</div>
+						<p class="section-foot">{t('tt.exactFoot')}</p>
 					</div>
-					<p class="section-foot">{t('tt.exactFoot')}</p>
-				</div>
+				{:else}
+					<p class="intro t-sub t-2">{t('tt.readOnlyNote')}</p>
+				{/if}
 			{/if}
-			{#if app.catalogJob}<p class="section-foot">{t('tt.busy')}</p>{/if}
+			{#if app.catalogJob && editable}<p class="section-foot">{t('tt.busy')}</p>{/if}
 		{:else if tl}
-			<p class="intro t-sub t-2">{t('tt.timelineIntro')}</p>
+			<p class="intro t-sub t-2">{tl.editable === false ? t('tt.readOnlyNote') : t('tt.timelineIntro')}</p>
 			<div class="section">
 				<ul class="group">
 					{#each tl.snapshots as s, i (s.id)}
 						<li>
-							<button class="cell" onclick={() => openSnap(s)} disabled={i === 0}>
+							<button class="cell" onclick={() => openSnap(s).catch(ui.fail)} disabled={i === 0}>
 								<span class="dot" class:now={i === 0} aria-hidden="true"></span>
 								<span class="grow">
 									<span class="b">{i === 0 ? t('tt.now') : when(s.taken_at)}</span>
@@ -210,7 +226,7 @@
 									<ServiceMark service={c.service} size={30} />
 									<span class="grow">
 										<span class="b clip">{c.name}</span>
-										<span class="b t-foot t-2 clip">{SERVICE_NAME[c.service]} · {t('tt.states', { n: c.snapshots })}</span>
+										<span class="b t-foot t-2 clip">{SERVICE_NAME[c.service]} · {t('tt.states', { n: c.snapshots })}{c.editable === false ? ` · ${t('editor.readOnly')}` : ''}</span>
 									</span>
 									<span class="chev"><Glyph name="chevronRight" size={18} weight={2.4} /></span>
 								</button>

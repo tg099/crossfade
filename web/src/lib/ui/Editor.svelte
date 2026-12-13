@@ -1,5 +1,6 @@
 <script lang="ts" module>
 	import type { Kind, Role, Service, SortRule } from '#lib/types.ts';
+	import { onSignOut } from '#lib/state.svelte.ts';
 	export interface DraftStop {
 		uid: number;
 		service: Service;
@@ -13,6 +14,7 @@
 		rule: SortRule | null;
 		/** sending: let go of songs once they are sorted (an inbox like liked songs) */
 		move: boolean;
+		editable: boolean;
 	}
 	interface Draft {
 		name: string;
@@ -32,6 +34,10 @@
 	// drafts survive swiping the sheet away; only "Cancel" throws them out
 	const drafts = new Map<number, Draft>();
 	let uid = 0;
+	export function clearDrafts() {
+		drafts.clear();
+	}
+	onSignOut.add(clearDrafts);
 </script>
 
 <script lang="ts">
@@ -89,7 +95,22 @@
 			name: f.name,
 			color: f.color,
 			icon: fadeIcon(f),
-			stops: f.members.filter((m) => m.mine).map((m) => ({ uid: ++uid, service: m.service, kind: m.kind, collection_id: m.collection_id, collection_name: m.collection_name, role: m.role, follow: m.follow_deletions, create: false, rule: m.rule, move: m.move_sorted })),
+			stops: f.members.filter((m) => m.mine).map((m) => {
+				const editable = m.editable ?? true;
+				return {
+					uid: ++uid,
+					service: m.service,
+					kind: m.kind,
+					collection_id: m.collection_id,
+					collection_name: m.collection_name,
+					role: editable ? m.role : 'send',
+					follow: editable ? m.follow_deletions : false,
+					create: false,
+					rule: editable ? m.rule : null,
+					move: editable ? m.move_sorted : false,
+					editable
+				};
+			}),
 			interval: f.interval_minutes,
 			deletions: f.sync_deletions,
 			confirm: f.delete_confirm,
@@ -104,20 +125,20 @@
 		if (ui.editorTemplate === 'likes') {
 			b.name = t('start.likes');
 			b.icon = 'heart';
-			b.stops = connected.map((s) => ({ uid: ++uid, service: s, kind: 'liked', collection_id: '', collection_name: t(LIKED[s]), role: 'both', follow: false, create: false, rule: null, move: false }));
+			b.stops = connected.map((s) => ({ uid: ++uid, service: s, kind: 'liked', collection_id: '', collection_name: t(LIKED[s]), role: 'both', follow: false, create: false, rule: null, move: false, editable: true }));
 		} else if (ui.editorTemplate === 'copy' && connected.length >= 2) {
 			b.name = t('start.copy');
 			b.icon = 'car';
 			b.stops = [
-				{ uid: ++uid, service: connected[0], kind: null, collection_id: '', collection_name: '', role: 'send', follow: false, create: false, rule: null, move: false },
-				{ uid: ++uid, service: connected[1], kind: null, collection_id: '', collection_name: '', role: 'receive', follow: false, create: false, rule: null, move: false }
+				{ uid: ++uid, service: connected[0], kind: null, collection_id: '', collection_name: '', role: 'send', follow: false, create: false, rule: null, move: false, editable: true },
+				{ uid: ++uid, service: connected[1], kind: null, collection_id: '', collection_name: '', role: 'receive', follow: false, create: false, rule: null, move: false, editable: true }
 			];
 		} else if (ui.editorTemplate === 'sort' && connected.length) {
 			// liked songs as the inbox; the playlists to sort into are added next, each with its rule
 			b.name = t('start.sort');
 			b.icon = 'star';
 			b.sorting = true;
-			b.stops = [{ uid: ++uid, service: connected[0], kind: 'liked', collection_id: '', collection_name: t(LIKED[connected[0]]), role: 'send', follow: false, create: false, rule: null, move: false }];
+			b.stops = [{ uid: ++uid, service: connected[0], kind: 'liked', collection_id: '', collection_name: t(LIKED[connected[0]]), role: 'send', follow: false, create: false, rule: null, move: false, editable: true }];
 		}
 		return b;
 	}
@@ -156,12 +177,15 @@
 	const friendStops = $derived(fade?.members.filter((m) => !m.mine) ?? []);
 	const problems = $derived.by(() => {
 		const p: string[] = [];
-		const all = [...complete.map((s) => ({ role: s.role, follow: s.follow })), ...friendStops.map((m) => ({ role: m.role, follow: m.follow_deletions }))];
+		const all = [
+			...complete.map((s) => ({ role: s.editable ? s.role : 'send', follow: s.editable && s.follow, editable: s.editable })),
+			...friendStops.map((m) => ({ role: m.editable !== false ? m.role : 'send', follow: m.editable !== false && m.follow_deletions, editable: m.editable !== false }))
+		];
 		// one own collection is fine: a friend can bring the second one (see `soloHint`)
 		if (!complete.length) p.push(t('editor.needTwo'));
 		else if (all.length >= 2) {
 			if (!all.some((s) => s.role !== 'receive')) p.push(t('editor.noSender'));
-			if (!all.some((s) => s.role !== 'send' || (s.follow && d.deletions))) p.push(t('editor.noReceiver'));
+			if (!all.some((s) => s.editable && (s.role !== 'send' || (s.follow && d.deletions)))) p.push(t('editor.noReceiver'));
 		}
 		if (d.stops.some((s) => !s.kind)) p.push(t('editor.pickMissing'));
 		return p;
@@ -170,7 +194,7 @@
 		const w: string[] = [];
 		if (!d.deletions) return w;
 		for (const s of complete) {
-			if ((s.role === 'send' && !s.follow) || s.create) continue;
+			if (!s.editable || (s.role === 'send' && !s.follow) || s.create) continue;
 			const acc = accountOf(s.service);
 			if (acc === null) continue;
 			const key = memberKey({ account_id: acc, kind: s.kind!, collection_id: s.collection_id });
@@ -201,17 +225,21 @@
 			delete_guard_ratio: d.guardPct / 100,
 			paused: d.paused,
 			version_policy: d.versionPolicy,
-			members: d.stops.map((s) => ({
-				service: s.service,
-				kind: s.kind,
-				collection_id: s.collection_id,
-				collection_name: s.collection_name,
-				role: s.role,
-				follow_deletions: s.role === 'send' && s.follow,
-				create: s.create,
-				rule: s.role !== 'send' ? s.rule : null,
-				move_sorted: s.role !== 'receive' && s.move && sorts
-			}))
+			members: d.stops.map((s) => {
+				const role: Role = s.editable ? s.role : 'send';
+				return {
+					service: s.service,
+					kind: s.kind,
+					collection_id: s.collection_id,
+					collection_name: s.collection_name,
+					role,
+					follow_deletions: s.editable && role === 'send' && s.follow,
+					create: s.create,
+					rule: s.editable && role !== 'send' ? s.rule : null,
+					move_sorted: s.editable && role !== 'receive' && s.move && sorts,
+					editable: s.editable
+				};
+			})
 		};
 		try {
 			const saved = fade ? await put<Line>(`/api/lines/${fade.id}`, body) : await post<Line>('/api/lines', body);
@@ -272,16 +300,22 @@
 	let colError = $state('');
 	let colFilter = $state('');
 
+	let colSeq = 0;
 	async function loadCollections(s: Service, refresh = false) {
-		if (collections[s] && !refresh) return;
+		const seq = ++colSeq;
+		if (collections[s] && !refresh) {
+			colLoading = false;
+			colError = '';
+			return;
+		}
 		colLoading = true;
 		colError = '';
 		try {
 			collections[s] = await api<CollectionInfo[]>(`/api/services/${s}/collections${refresh ? '?refresh=true' : ''}`);
 		} catch (e) {
-			colError = (e as Error).message;
+			if (seq === colSeq && pickSvc === s) colError = (e as Error).message;
 		} finally {
-			colLoading = false;
+			if (seq === colSeq) colLoading = false;
 		}
 	}
 	function openPicker(forUid: number | null = null, service: Service | null = null) {
@@ -303,16 +337,25 @@
 		loadCollections(s);
 		paneSpring.to(1, { response: 0.38 });
 	}
-	function choose(c: { kind: Kind; id: string; name: string }, create = false) {
+	function choose(c: { kind: Kind; id: string; name: string; editable?: boolean }, create = false) {
 		if (!pickSvc) return;
-		const props = { service: pickSvc, kind: c.kind, collection_id: c.id, collection_name: c.name, create };
+		const editable = create ? true : (c.editable ?? true);
+		const props = { service: pickSvc, kind: c.kind, collection_id: c.id, collection_name: c.name, create, editable };
 		const target = pickFor !== null ? d.stops.find((x) => x.uid === pickFor) : null;
-		if (target) Object.assign(target, props);
-		else {
+		if (target) {
+			Object.assign(target, props);
+			if (!editable) {
+				target.role = 'send';
+				target.follow = false;
+				target.move = false;
+				target.rule = null;
+			}
+		} else {
 			const id = ++uid;
 			// in a sorting fade a new playlist is somewhere to sort into: it receives, and its rule comes next
-			const into = d.sorting && c.kind === 'playlist';
-			d.stops.push({ uid: id, role: create || into ? 'receive' : 'both', follow: false, rule: null, move: false, ...props });
+			const into = d.sorting && c.kind === 'playlist' && editable;
+			const role: Role = !editable ? 'send' : create || into ? 'receive' : 'both';
+			d.stops.push({ uid: id, role, follow: false, rule: null, move: false, ...props });
 			fresh = id;
 			pickOpen = false;
 			if (into) setTimeout(() => openRule(id), 380);
@@ -337,11 +380,12 @@
 		{ value: 'both', label: t('role.both') },
 		{ value: 'receive', label: t('role.receive') }
 	]);
+	const roleOpts = (editable: boolean) => ROLE_OPTS.map((o) => ({ ...o, disabled: !editable && o.value !== 'send' }));
 	const kindLabel = (k: Kind) => t(`kind.${k}`);
 
 	// ---------------------------------------------------------------- sorting into playlists
 	/** some collection of this fade only takes what fits its rule */
-	const sorts = $derived(d.stops.some((s) => s.role !== 'send' && s.rule) || !!d.sorting);
+	const sorts = $derived(d.stops.some((s) => s.editable && s.role !== 'send' && s.rule) || !!d.sorting);
 	const ENERGY: { value: 'low' | 'medium' | 'high'; key: Key }[] = [
 		{ value: 'low', key: 'rule.energy.low' },
 		{ value: 'medium', key: 'rule.energy.medium' },
@@ -462,15 +506,16 @@
 									<div class="nm">
 									{#if s.kind}
 										<p class="clip">{s.collection_name}</p>
-										<p class="t-foot t-2 clip">{SERVICE_NAME[s.service]} · {s.create ? t('editor.newPlaylist') : kindLabel(s.kind)}</p>
+										<p class="t-foot t-2 clip">{SERVICE_NAME[s.service]} · {s.create ? t('editor.newPlaylist') : kindLabel(s.kind)}{!s.editable ? ` · ${t('editor.readOnly')}` : ''}</p>
 									{:else}
 										<button class="text-btn choose" onclick={() => openPicker(s.uid, s.service)}>{t('editor.chooseCollection', { service: SERVICE_NAME[s.service] })}</button>
 									{/if}
 									</div>
 									<div class="role">
-										<Segmented bind:value={s.role} options={ROLE_OPTS} label={t('editor.direction', { name: s.collection_name || SERVICE_NAME[s.service] })} small />
+										<Segmented bind:value={s.role} options={roleOpts(s.editable)} label={t('editor.direction', { name: s.collection_name || SERVICE_NAME[s.service] })} small />
+										{#if !s.editable}<p class="ro-hint t-foot t-2">{t('editor.readOnlySendOnly')}</p>{/if}
 									</div>
-									{#if s.role === 'send' && d.deletions}
+									{#if s.editable && s.role === 'send' && d.deletions}
 										<div class="follow">
 											<span class="grow-text">
 												<span class="fl">{t('editor.follow')}</span>
@@ -479,7 +524,7 @@
 											<Switch bind:checked={s.follow} label={t('editor.followFor', { name: s.collection_name || SERVICE_NAME[s.service] })} />
 										</div>
 									{/if}
-									{#if s.kind && s.role !== 'send'}
+									{#if s.editable && s.kind && s.role !== 'send'}
 										<!-- what comes here: every song, or only what fits a rule (sorting into playlists) -->
 										<button class="rule" class:set={!!s.rule} onclick={() => openRule(s.uid)} aria-label={t('rule.editFor', { name: s.collection_name })}>
 											<Glyph name="filter" size={14} weight={2.3} />
@@ -487,7 +532,7 @@
 											<Glyph name="chevronRight" size={13} weight={2.6} />
 										</button>
 									{/if}
-									{#if s.kind && s.role !== 'receive' && sorts}
+									{#if s.editable && s.kind && s.role !== 'receive' && sorts}
 										<div class="follow move">
 											<span class="grow-text">
 												<span class="fl">{t('rule.move')}</span>
@@ -915,6 +960,9 @@
 		grid-area: role;
 		margin-top: 8px;
 		max-width: 360px;
+	}
+	.ro-hint {
+		margin-top: 6px;
 	}
 	.follow {
 		grid-area: follow;

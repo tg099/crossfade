@@ -29,8 +29,21 @@ export interface AdminUser {
 	services: Service[];
 }
 
+export interface ActivityItem {
+	song_id: number;
+	ts: number;
+	label: string;
+	title: string | null;
+	artist: string | null;
+	artwork: string | null;
+	line_id: number;
+	line_name: string;
+	color: string;
+	service: Service | null;
+}
+
 export interface Activity {
-	items: { song_id: number; ts: number; label: string; line_id: number; line_name: string; color: string; service: Service | null; artwork: string | null; title: string | null; artist: string | null }[];
+	items: ActivityItem[];
 	last_24h: { added: number; removed: number };
 	week: { days: number[]; total: number; prev_total: number; saved_s: number; top_artist: { name: string; songs: number } | null; top_line: number | null };
 }
@@ -115,6 +128,7 @@ export interface Member {
 	rule: SortRule | null;
 	/** sending: songs leave this collection once they are sorted (an inbox like liked songs) */
 	move_sorted: boolean;
+	editable: boolean;
 	position: number;
 	item_count: number | null;
 	initialized: boolean;
@@ -223,6 +237,7 @@ export interface JoinRequest {
 	follow_deletions: boolean;
 	/** a new playlist, created once the owner approves */
 	create: boolean;
+	editable?: boolean;
 	requested_at: number;
 }
 
@@ -329,6 +344,7 @@ export interface VersionStop {
 	notes: string[];
 	/** this version was chosen by hand (for every fade) */
 	manual?: boolean;
+	editable?: boolean;
 }
 
 /** a song matched by hand on one service; counts in every fade, friends' too */
@@ -355,24 +371,6 @@ export interface VersionAuditEntry {
 	song_id: number;
 	origin: TrackInfo;
 	stops: { member_id: number; service: Service; collection_name: string; track: TrackInfo; notes: string[] }[];
-}
-
-export interface ActivityItem {
-	song_id: number;
-	ts: number;
-	label: string;
-	title: string | null;
-	artist: string | null;
-	artwork: string | null;
-	line_id: number;
-	line_name: string;
-	color: string;
-	service: Service | null;
-}
-
-export interface Activity {
-	items: ActivityItem[];
-	last_24h: { added: number; removed: number };
 }
 
 // ------------------------------------------------------------------ catalog

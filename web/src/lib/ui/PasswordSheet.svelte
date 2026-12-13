@@ -49,7 +49,7 @@
 			<div class="group">
 				<label class="cell">
 					<span class="lbl">{t('password.new')}</span>
-					<input class="in" type="password" bind:value={next} autocomplete="new-password" minlength="10" required />
+					<input class="in" type="password" bind:value={next} autocomplete="new-password" minlength="8" required />
 				</label>
 				<label class="cell">
 					<span class="lbl">{t('password.again')}</span>

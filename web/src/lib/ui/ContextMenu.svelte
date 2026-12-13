@@ -24,6 +24,10 @@
 	$effect(() => {
 		const c = ui.ctx;
 		if (c && c !== cur) show(c);
+		else if (!c && cur) {
+			spring.stop();
+			cur = null;
+		}
 	});
 
 	async function show(c: Ctx) {

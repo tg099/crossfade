@@ -11,7 +11,7 @@
 	}: {
 		open?: boolean;
 		anchor: HTMLElement | undefined;
-		items: { label: string; checked?: boolean; run: () => void }[];
+		items: { label: string; checked?: boolean; disabled?: boolean; run: () => void }[];
 		label: string;
 	} = $props();
 
@@ -30,7 +30,7 @@
 				pos = { top: up ? r.top - 6 : r.bottom + 6, right: Math.max(8, window.innerWidth - r.right), up };
 				mounted = true;
 				await tick();
-				(menuEl?.querySelector('[aria-checked="true"]') as HTMLElement | null)?.focus() ?? menuEl?.querySelector('button')?.focus();
+				(menuEl?.querySelector('[aria-checked="true"]:not(:disabled)') as HTMLElement | null)?.focus() ?? menuEl?.querySelector<HTMLElement>('button:not(:disabled)')?.focus();
 				spring.to(1, { response: 0.3, damping: 0.88 });
 			} else if (mounted) {
 				if (await spring.to(0, { response: 0.22 })) {
@@ -50,7 +50,8 @@
 		const d = e.key === 'ArrowDown' ? 1 : e.key === 'ArrowUp' ? -1 : 0;
 		if (!d || !menuEl) return;
 		e.preventDefault();
-		const btns = [...menuEl.querySelectorAll<HTMLElement>('button')];
+		const btns = [...menuEl.querySelectorAll<HTMLElement>('button:not(:disabled)')];
+		if (!btns.length) return;
 		const i = btns.indexOf(document.activeElement as HTMLElement);
 		btns[(i + d + btns.length) % btns.length]?.focus();
 	}
@@ -76,7 +77,9 @@
 				type="button"
 				role="menuitemradio"
 				aria-checked={!!it.checked}
+				disabled={it.disabled}
 				onclick={() => {
+					if (it.disabled) return;
 					open = false;
 					it.run();
 				}}
@@ -118,8 +121,12 @@
 		text-align: left;
 		font-size: var(--f-body);
 	}
-	button:active,
-	button:focus-visible {
+	button:disabled {
+		opacity: 0.38;
+		cursor: default;
+	}
+	button:not(:disabled):active,
+	button:not(:disabled):focus-visible {
 		background: var(--fill-3);
 		outline: none;
 		border-radius: 0;
