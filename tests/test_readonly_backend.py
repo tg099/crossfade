@@ -786,3 +786,68 @@ def test_update_line_and_approve_recheck_job_after_resolve(monkeypatch):
         assert len(owner.get(f"/api/lines/{lid}").json()["members"]) == 1
     finally:
         w.jobs.pop(lid, None)
+
+
+def test_known_editable_uses_min_across_line_members(tmp_path: Path):
+    db = Database(tmp_path / "known_ed.db")
+    uid = db.run("INSERT INTO users(username,display_name,password_hash,created_at) VALUES('u','U','x',0)")
+    aid = db.run("INSERT INTO accounts(user_id,service,credentials,created_at,updated_at) VALUES(?,?,'x',0,0)", (uid, SPOTIFY))
+    assert lines_api._known_editable(db, aid, PLAYLIST, "pl.none") is None
+    l1 = db.run("INSERT INTO lines(user_id,name,color,created_at,updated_at) VALUES(?,?,?,0,0)", (uid, "L1", "#000"))
+    l2 = db.run("INSERT INTO lines(user_id,name,color,created_at,updated_at) VALUES(?,?,?,0,0)", (uid, "L2", "#000"))
+    # First row says editable=1, second row says editable=0 -> MIN must deterministically return False
+    db.run("""INSERT INTO line_members(line_id,account_id,kind,collection_id,collection_name,role,position,editable)
+              VALUES(?,?,?,?,?,'both',0,1)""", (l1, aid, PLAYLIST, "pl.mix", "Mix"))
+    db.run("""INSERT INTO line_members(line_id,account_id,kind,collection_id,collection_name,role,position,editable)
+              VALUES(?,?,?,?,?,'send',0,0)""", (l2, aid, PLAYLIST, "pl.mix", "Mix"))
+    assert lines_api._known_editable(db, aid, PLAYLIST, "pl.mix") is False
+
+
+@pytest.mark.parametrize("url", [
+    "http://127.1:8765/hook",
+    "http://2130706433/hook",
+    "http://0x7f000001/hook",
+    "http://0177.0.0.1/hook",
+    "http://0/hook",
+    "http://[::ffff:127.0.0.1]/hook",
+    "http://[2002:7f00:0001::]/hook",
+    "http://[2001:0000:7f00:0001::]/hook",
+    "http://[2001:0000:4136:e378:0000:0000:80ff:fffe]/hook",
+])
+def test_notify_ssrf_blocks_noncanonical_ipv4_and_ipv6_transition(url: str):
+    with pytest.raises(notify.ChannelError, match="not allowed"):
+        notify.clean_config("webhook", {"url": url})
+
+
+def test_notify_ssrf_save_time_api_and_6to4_private(monkeypatch):
+    c, _ = person("ssrf" + _sfx(), "SSRF")
+    for bad in ("http://127.1:8765/hook", "http://2130706433/hook", "http://0x7f000001/hook", "http://[2002:7f00:0001::]/hook"):
+        r = c.post("/api/notifications/channels", json={"kind": "webhook", "config": {"url": bad}}, headers=H)
+        assert r.status_code == 400, (bad, r.status_code, r.text)
+    monkeypatch.setenv("CROSSFADE_BLOCK_PRIVATE_WEBHOOKS", "1")
+    with pytest.raises(notify.ChannelError, match="Private network"):
+        notify.clean_config("webhook", {"url": "http://[2002:0a00:0001::]/hook"})
+
+
+def test_cleanup_dedupe_and_swap_skip_readonly_sources(tmp_path: Path):
+    db = Database(tmp_path / "cl_ro.db")
+    uid = db.run("INSERT INTO users(username,display_name,password_hash,created_at) VALUES('u','U','x',0)")
+    aid = db.run("INSERT INTO accounts(user_id,service,credentials,created_at,updated_at) VALUES(?,?,'x',0,0)", (uid, YTM))
+    src_id = db.run("""INSERT INTO catalog_sources(account_id,kind,collection_id,name,included,editable)
+                       VALUES(?,?,?,?,1,0)""", (aid, PLAYLIST, "PL_RO", "Followed"))
+
+    class _BoomProv:
+        def read(self, *_a, **_kw):
+            raise AssertionError("must not read read-only source for dedupe copies")
+        def remove_copies(self, *_a, **_kw):
+            raise AssertionError("must not modify read-only source")
+
+    cl = Cleanup(db, uid, providers={aid: _BoomProv()})
+    res = cl.dedupe(groups=[], copies=[(src_id, "ref1")])
+    assert res["removed"] == 0 and res["failed"] == 1
+    assert any("read-only and cannot be edited" in e for e in res["errors"])
+
+    cl2 = Cleanup(db, uid, providers={aid: _BoomProv()})
+    res2 = cl2.swap([[src_id, "ref1"]])
+    assert res2["swapped"] == 0 and res2["failed"] == 1
+    assert any("read-only and cannot be edited" in e for e in res2["errors"])

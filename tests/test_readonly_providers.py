@@ -150,6 +150,42 @@ def test_apple_read_empty_owned_playlist_returns_empty_list(monkeypatch):
     assert prov.read(PLAYLIST, "p.empty") == []
 
 
+def test_apple_read_empty_owned_public_playlist_skips_catalog_fallback(monkeypatch):
+    prov = _apple_provider()
+    calls: list[str] = []
+
+    def fake_req(method, path, params=None, body=None, user=True, _attempt=0, patient=True):
+        calls.append(path)
+        if path == "/v1/me/library/playlists/p.pub/tracks":
+            return {"data": []}
+        if path == "/v1/me/library/playlists/p.pub":
+            return {"data": [{
+                "id": "p.pub",
+                "attributes": {"canEdit": True, "playParams": {"id": "p.pub", "globalId": "pl.u-owned"}},
+                "relationships": {"catalog": {"data": [{"id": "pl.u-owned", "type": "playlists"}]}},
+            }]}
+        raise AssertionError(f"must not fall back to catalog for editable playlist: {path}")
+
+    monkeypatch.setattr(prov, "_req", fake_req)
+    assert prov.read(PLAYLIST, "p.pub") == []
+    assert calls == ["/v1/me/library/playlists/p.pub/tracks", "/v1/me/library/playlists/p.pub"]
+
+
+def test_apple_read_handles_null_meta_and_catalog_entries(monkeypatch):
+    prov = _apple_provider()
+    for meta in (
+        {"data": [None]},
+        {"data": [{"attributes": {"canEdit": False}, "relationships": {"catalog": {"data": [None]}}}]},
+    ):
+        def fake_req(method, path, params=None, body=None, user=True, _attempt=0, patient=True, _meta=meta):
+            if path.endswith("/tracks"):
+                return {"data": []}
+            return _meta
+
+        monkeypatch.setattr(prov, "_req", fake_req)
+        assert prov.read(PLAYLIST, "p.null") == []
+
+
 def test_apple_403_on_playlist_write_raises_api_error_not_auth(monkeypatch):
     forced: list[bool] = []
 

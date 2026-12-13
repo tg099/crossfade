@@ -202,7 +202,7 @@
 				if (o.id === fade?.id) continue;
 				const ol = app.line(o.id);
 				const om = ol?.members.find((m) => memberKey(m) === key);
-				if (ol?.sync_deletions && om && (om.role !== 'send' || om.follow_deletions)) w.push(t('editor.interchange', { name: s.collection_name, other: o.name }));
+				if (ol?.sync_deletions && om && om.editable !== false && (om.role !== 'send' || om.follow_deletions)) w.push(t('editor.interchange', { name: s.collection_name, other: o.name }));
 			}
 		}
 		return w;

@@ -266,11 +266,11 @@ class AppleProvider(Provider):
                     if e.status == 404:
                         raise ApiError("This Apple Music playlist is no longer in your library.", 404) from e
                     raise
-                pl = ((meta.get("data") or [{}])[0]) if isinstance(meta, dict) else {}
+                pl = ((meta.get("data") or [{}])[0] or {}) if isinstance(meta, dict) else {}
                 attrs = pl.get("attributes") or {}
                 cat_data = ((pl.get("relationships") or {}).get("catalog") or {}).get("data") or []
-                global_id = (attrs.get("playParams") or {}).get("globalId") or (cat_data[0].get("id") if cat_data else None)
-                if global_id:
+                global_id = (attrs.get("playParams") or {}).get("globalId") or ((cat_data[0] or {}).get("id") if cat_data else None)
+                if not attrs.get("canEdit", True) and global_id:
                     items = self._paged(f"/v1/catalog/{self.storefront()}/playlists/{global_id}/tracks", {"limit": "100"})
         else:
             raise NotSupported(kind)

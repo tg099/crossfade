@@ -298,9 +298,9 @@ def _known_editable(db: Database, account_id: int, kind: str, collection_id: str
                  (account_id, kind, collection_id))
     if row is not None:
         return bool(row["editable"])
-    row = db.one("SELECT editable FROM line_members WHERE account_id=? AND kind=? AND collection_id=? LIMIT 1",
+    row = db.one("SELECT MIN(editable) AS editable FROM line_members WHERE account_id=? AND kind=? AND collection_id=?",
                  (account_id, kind, collection_id))
-    if row is not None:
+    if row is not None and row["editable"] is not None:
         return bool(row["editable"])
     return None
 

@@ -358,7 +358,7 @@
 	}
 	async function setRole(m: Member, role: Role) {
 		const follow = m.editable ? m.follow_deletions : false;
-		if (role === m.role && follow === m.follow_deletions) return;
+		if (role === m.role && follow === m.follow_deletions && !(!m.editable && m.move_sorted)) return;
 		try {
 			applyLine(await put<Line>(`/api/lines/${id}/members/${m.id}`, { role, follow_deletions: follow }));
 		} catch (e) {
@@ -505,7 +505,7 @@
 							{@const others = (app.interchanges.get(`${m.account_id}:${m.kind}:${m.collection_id}`) ?? []).filter((o) => o.id !== fade.id)}
 							{@const sorted = m.role !== 'send' && !!m.rule}
 							{@const handsOff = m.role !== 'receive' && m.move_sorted}
-							{@const degraded = !m.editable && (m.role !== 'send' || m.follow_deletions)}
+							{@const degraded = !m.editable && (m.role !== 'send' || m.follow_deletions || m.move_sorted)}
 							{@const canPickRole = (fade.mine ? (!m.mine || degraded) : m.mine) && (m.editable || degraded)}
 							<li class="stop" class:first={i === 0} class:last={i === fade.members.length - 1}>
 								<span class="rail" aria-hidden="true">
@@ -835,7 +835,7 @@
 			label={fade.mine && roleFor && !roleFor.mine ? t('share.theirDirection', { name: roleFor.user_name }) : t('share.yourDirection')}
 			items={(['send', 'both', 'receive'] as Role[])
 				.filter((r) => roleFor?.editable !== false || r === 'send')
-				.map((r) => ({ label: t(`role.${r}`), checked: roleFor?.role === r && !(roleFor?.editable === false && roleFor?.follow_deletions), run: () => roleFor && setRole(roleFor, r) }))}
+				.map((r) => ({ label: t(`role.${r}`), checked: roleFor?.role === r && !(roleFor?.editable === false && (roleFor?.follow_deletions || roleFor?.move_sorted)), run: () => roleFor && setRole(roleFor, r) }))}
 		/>
 		<Menu
 			bind:open={reqOpen}

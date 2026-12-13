@@ -493,7 +493,7 @@ class Cleanup(Catalog):
         for source_id, refs in sorted(removals.items()):
             self._check_stop()
             src = self._source(source_id)
-            if not src:
+            if not src or not src["editable"]:
                 continue
             ok, bad = self._remove_twins(src, refs)
             removed += ok
@@ -505,6 +505,10 @@ class Cleanup(Catalog):
         for source_id, refs in sorted(by_source.items()):
             self._check_stop()
             src = self._source(source_id)
+            if src and not src["editable"]:
+                self.problems.append(f"“{_source_label(src)}” is read-only and cannot be edited.")
+                failed += len(refs)
+                continue
             prov = self._provider(src) if src else None
             if prov is None:
                 failed += len(refs)
@@ -543,6 +547,10 @@ class Cleanup(Catalog):
         for source_id, refs in sorted(by_source.items()):
             self._check_stop()
             src = self._source(source_id)
+            if src and not src["editable"]:
+                self.problems.append(f"“{_source_label(src)}” is read-only and cannot be edited.")
+                failed += len(refs)
+                continue
             prov = self._provider(src) if src else None
             if prov is None or src["service"] != YTM or src["kind"] not in (LIKED, PLAYLIST):
                 failed += len(refs)

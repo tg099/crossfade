@@ -207,9 +207,32 @@ def _str_field(cfg: dict, key: str, default: str = "") -> str:
     return val
 
 
+def _parse_ip(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    try:
+        return ipaddress.ip_address(host)
+    except ValueError:
+        pass
+    if "%" in host:
+        try:
+            return ipaddress.ip_address(host.split("%", 1)[0])
+        except ValueError:
+            pass
+    try:
+        return ipaddress.IPv4Address(socket.inet_aton(host))
+    except (OSError, ValueError):
+        return None
+
+
 def _check_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> None:
-    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
-        ip = ip.ipv4_mapped
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip.ipv4_mapped:
+            _check_ip(ip.ipv4_mapped)
+            return
+        if ip.sixtofour:
+            _check_ip(ip.sixtofour)
+        if ip.teredo:
+            _check_ip(ip.teredo[0])
+            _check_ip(ip.teredo[1])
     if (ip.is_loopback or ip.is_link_local or ip.is_unspecified or ip.is_multicast
             or any(ip in net for net in _BLOCKED_NETS)):
         raise ChannelError("This notification address is not allowed.")
@@ -249,11 +272,9 @@ def _http_url(url: str, what: str) -> None:
         raise ChannelError(f"{what} must be an http(s) address.")
     if host in ("localhost", "metadata", "metadata.google.internal") or host.endswith(".localhost"):
         raise ChannelError("This notification address is not allowed.")
-    try:
-        ip = ipaddress.ip_address(host)
-    except ValueError:
-        return
-    _check_ip(ip)
+    ip = _parse_ip(host)
+    if ip is not None:
+        _check_ip(ip)
 
 
 def _check_target(url: str, what: str) -> None:
@@ -269,7 +290,9 @@ def _check_target(url: str, what: str) -> None:
     if not infos:
         raise httpx.ConnectError("DNS resolution failed.")
     for info in infos:
-        _check_ip(ipaddress.ip_address(info[4][0]))
+        ip = _parse_ip(info[4][0])
+        if ip is not None:
+            _check_ip(ip)
 
 
 def public_config(kind: str, cfg: dict) -> dict:
