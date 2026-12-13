@@ -14,7 +14,7 @@ import time
 from . import matcher
 from .catalog import Catalog, _source_label, user_sources
 from .db import Database
-from .models import LIKED, PLAYLIST, SERVICE_NAMES, YTM, ApiError, AuthError, Track
+from .models import LIKED, PLAYLIST, SERVICE_NAMES, YTM, ApiError, AuthError, RateLimited, Track
 from .providers.base import CopiesLost
 
 VIDEO_TYPES = matcher.VIDEO_TYPES
@@ -139,7 +139,8 @@ def _fits_format(v: dict, fmt: str | None) -> bool:
     return v["service"] != YTM or not fmt or _is_video(v) == (fmt == "video")
 
 
-def plan(variants: list[dict], keep: dict, yt_format: str | None, release: str = "album") -> list[tuple[int, str]]:
+def plan(variants: list[dict], keep: dict, yt_format: str | None, release: str = "album",
+         editable: set[int] | None = None) -> list[tuple[int, str]]:
     """Entries to remove so that each collection holds the song once. Per service the entry that
     stays is the chosen one, or the one closest to it (on YouTube in the user's preferred form)."""
     ref_track = _track(keep)
@@ -157,7 +158,7 @@ def plan(variants: list[dict], keep: dict, yt_format: str | None, release: str =
             by_source.setdefault(src, []).append(v)
     out: list[tuple[int, str]] = []
     for src, vs in sorted(by_source.items()):
-        if len(vs) < 2:
+        if len(vs) < 2 or (editable is not None and src not in editable):
             continue
         svc = vs[0]["service"]
         stays = next((v for v in vs if v["id"] == choice.get(svc)), None)
@@ -201,7 +202,7 @@ def _words(title: str) -> set[str]:
 
 
 def _duplicate_groups(variants: dict[str, dict], yt_format: str | None, dismissed: set[str],
-                      release: str = "album") -> list[dict]:
+                      release: str = "album", editable: set[int] | None = None) -> list[dict]:
     parent: dict[int, int] = {}
 
     def find(x: int) -> int:
@@ -233,7 +234,8 @@ def _duplicate_groups(variants: dict[str, dict], yt_format: str | None, dismisse
     groups = []
     for vs in comps.values():
         songs = sorted({v["song_id"] for v in vs})
-        twice = any(len([v for v in vs if src in v["sources"]]) > 1 for src in {s for v in vs for s in v["sources"]})
+        src_ids = {s for v in vs for s in v["sources"] if editable is None or s in editable}
+        twice = any(len([v for v in vs if src in v["sources"]]) > 1 for src in src_ids)
         if len(songs) < 2 and not twice:
             continue
         key = "d:" + ",".join(map(str, songs))
@@ -251,7 +253,9 @@ def _duplicate_groups(variants: dict[str, dict], yt_format: str | None, dismisse
             confidence = "check"
         vs.sort(key=lambda v: (SERVICE_ORDER.get(v["service"], 9), not _rank(v)[0], v["version"]))
         keep = max(vs, key=lambda v: _rank(v, release))
-        plans = {v["id"]: plan(vs, v, yt_format, release) for v in vs}
+        plans = {v["id"]: plan(vs, v, yt_format, release, editable) for v in vs}
+        if len(songs) < 2 and not any(plans.values()):
+            continue
         lead = keep
         groups.append({
             "key": key, "confidence": confidence, "songs": songs, "title": lead["title"], "artist": lead["artist"],
@@ -270,7 +274,7 @@ def _duplicate_groups(variants: dict[str, dict], yt_format: str | None, dismisse
 
 def _playlists(db: Database, user_id: int, sources: list[dict], fades: dict[int, list[dict]],
                dismissed: set[str]) -> list[dict]:
-    pls = [s for s in sources if s["kind"] == PLAYLIST and s["included"] and s["scanned_at"]]
+    pls = [s for s in sources if s["kind"] == PLAYLIST and s["included"] and s["editable"] and s["scanned_at"]]
     members: dict[int, set[int]] = {s["id"]: set() for s in pls}
     if pls:
         for r in db.all(f"SELECT source_id, song_id FROM catalog_items WHERE source_id IN "
@@ -329,20 +333,22 @@ def findings(db: Database, user_id: int) -> dict:
                 (user_id, YTM))
     yt_format = yt["yt_format"] if yt else None
     release = user_release(db, user_id)
+    editable_ids = {s["id"] for s in sources if s["editable"]}
 
     copies = [{"source_id": src, "ref_id": v["ref_id"], "song_id": v["song_id"], "copies": n, "title": v["title"],
                "artist": v["artist"], "artwork": v["artwork"]}
-              for v in variants.values() for src, n in v["copies"].items()]
+              for v in variants.values() for src, n in v["copies"].items() if src in editable_ids]
     copies.sort(key=lambda c: ((c["artist"] or "").lower(), (c["title"] or "").lower()))
 
     unusual: dict[int, dict] = {}
     for v in variants.values():
         tags = [t for t in v["hard"] if t in UNUSUAL]
-        if tags and f"u:{v['song_id']}" not in dismissed:
+        ed_srcs = [s for s in v["sources"] if s in editable_ids]
+        if tags and ed_srcs and f"u:{v['song_id']}" not in dismissed:
             u = unusual.setdefault(v["song_id"], {"song_id": v["song_id"], "key": f"u:{v['song_id']}", "tags": tags,
                                                   "title": v["title"], "artist": v["artist"],
                                                   "artwork": v["artwork"], "sources": []})
-            u["sources"] = sorted(set(u["sources"]) | set(v["sources"]))
+            u["sources"] = sorted(set(u["sources"]) | set(ed_srcs))
 
     youtube = None
     if yt and yt["connected"]:
@@ -364,7 +370,7 @@ def findings(db: Database, user_id: int) -> dict:
         youtube = {"account_id": yt["id"], "format": yt_format, "candidates": cands, "without": without}
 
     return {
-        "duplicates": _duplicate_groups(variants, yt_format, dismissed, release),
+        "duplicates": _duplicate_groups(variants, yt_format, dismissed, release, editable_ids),
         "release": release,
         "copies": copies,
         "unusual": sorted(unusual.values(), key=lambda u: ((u["artist"] or "").lower(), (u["title"] or "").lower())),
@@ -465,6 +471,7 @@ class Cleanup(Catalog):
         removals: dict[int, set[str]] = {}
         yt_format = self.db.val("SELECT yt_format FROM accounts WHERE user_id=? AND service=?", (self.user_id, YTM))
         release = user_release(self.db, self.user_id)
+        editable_ids = {s["id"] for s in user_sources(self.db, self.user_id) if s["editable"]}
         for i, g in enumerate(groups):
             self._check_stop()
             service, ref = g["keep"]
@@ -481,7 +488,7 @@ class Cleanup(Catalog):
             keep = next((v for v in vs if v["id"] == _vid(service, ref)), None)
             if keep is None:
                 continue
-            for src, r in plan(vs, keep, yt_format, release):
+            for src, r in plan(vs, keep, yt_format, release, editable_ids):
                 removals.setdefault(src, set()).add(r)
         for source_id, refs in sorted(removals.items()):
             self._check_stop()
@@ -557,6 +564,10 @@ class Cleanup(Catalog):
                 except AuthError as e:
                     self.auth_errors[src["account_id"]] = str(e)
                     raise
+                except RateLimited as e:
+                    self.problems.append(str(e))
+                    failed += 1
+                    break
                 if new.id == old.id:
                     without += 1
                     continue

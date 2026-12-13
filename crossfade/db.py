@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import threading
 import time
@@ -473,6 +474,10 @@ MIGRATIONS: list[str] = [
           AND (ch.note='version chosen by hand' OR ch.message='matched by hand')
         GROUP BY ch.song_id, a.service;
     """,
+    # 27: whether a playlist in a fade can be modified (followed/read-only playlists are send-only)
+    """
+    ALTER TABLE line_members ADD COLUMN editable INTEGER NOT NULL DEFAULT 1;
+    """,
 ]
 
 
@@ -499,14 +504,23 @@ class Database:
         stamp = time.strftime("%Y%m%d-%H%M%S")
         target = folder / f"crossfade-{stamp}-schema{version}{suffix}.sqlite3"
         n = 1
-        while target.exists():            # two in the same second
-            n += 1
-            target = folder / f"crossfade-{stamp}-schema{version}{suffix}-{n}.sqlite3"
-        dst = sqlite3.connect(target)
+        while True:
+            try:
+                fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                os.close(fd)
+                break
+            except FileExistsError:            # two in the same second
+                n += 1
+                target = folder / f"crossfade-{stamp}-schema{version}{suffix}-{n}.sqlite3"
         try:
-            self.conn.backup(dst)
-        finally:
-            dst.close()
+            dst = sqlite3.connect(target)
+            try:
+                self.conn.backup(dst)
+            finally:
+                dst.close()
+        except BaseException:
+            target.unlink(missing_ok=True)
+            raise
         target.chmod(0o600)
         prune(folder, kind, KEEP.get(kind, 10))
         return target

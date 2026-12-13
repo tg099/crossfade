@@ -121,7 +121,8 @@ def activity(ctx: Context) -> dict[str, Any]:
 @tool(title="List collections")
 def list_collections(ctx: Context) -> dict[str, Any]:
     """Known collections with source_id, account_id, service, kind, editability, size, the fades they
-    belong to and last scan time. source_id is what library and add/remove tools expect."""
+    belong to and last scan time. Read-only (editable=false) collections can only be send-only fade sources
+    (follow_deletions=false, move_sorted=false). source_id is what library and add/remove tools expect."""
     return {"collections": catalog._sources(get_db(), _user(ctx)["id"])}
 
 
@@ -261,19 +262,23 @@ def fade_changes(ctx: Context, fade_id: int, limit: Limit = 100, before: int | N
 @tool("manage", title="Prepare new fade", readonly=False)
 def prepare_fade(ctx: Context, fade: actions.FadeIn) -> dict[str, Any]:
     """Prepare creating a fade from your collections: roles, schedule (interval_minutes, 0 = manual)
-    and deletion settings. A playlist with create=true is made on apply. To sort songs into playlists, give
-    receiving members a rule (e.g. {"moods": ["relaxed"]}, {"artists": ["Adele"]}, {"rest": true}) and the
-    sending inbox (liked songs, role send) move_sorted=true if sorted songs should leave it. Applies without
-    approval unless sync_deletions or move_sorted is on; then the user confirms it in Crossfade."""
+    and deletion settings. A playlist with create=true is made on apply. Read-only (editable=false)
+    collections can only be role="send" with follow_deletions=false and move_sorted=false. To sort songs
+    into playlists, give receiving members a rule (e.g. {"moods": ["relaxed"]}, {"artists": ["Adele"]},
+    {"rest": true}) and the sending inbox (liked songs, role send) move_sorted=true if sorted songs should
+    leave it. Applies without approval unless sync_deletions or move_sorted is on; then the user confirms it
+    in Crossfade."""
     return actions.prepare(get_db(), _user(ctx), "fade_create", {"fade": fade.model_dump()})
 
 
 @tool("manage", title="Prepare fade change", readonly=False)
 def prepare_fade_update(ctx: Context, fade_id: int, changes: actions.FadeChange) -> dict[str, Any]:
     """Prepare changing an owned fade. Only pass what changes (e.g. name, interval_minutes, paused);
-    members replaces your own collections in the given order, with their rule and move_sorted. Switching
-    sync_deletions or move_sorted on, or raising delete_guard_min/ratio or switching delete_confirm off, needs the user's approval in
-    Crossfade; everything else (including rules) applies directly."""
+    members replaces your own collections in the given order, with their rule and move_sorted. Read-only
+    (editable=false) collections can only be role="send" with follow_deletions=false and move_sorted=false.
+    Switching sync_deletions or move_sorted on, adding an existing collection that receives deletions, or
+    raising delete_guard_min/ratio or switching delete_confirm off, needs the user's approval in Crossfade;
+    everything else (including rules) applies directly."""
     return actions.prepare(get_db(), _user(ctx), "fade_update",
                            {"fade_id": fade_id, "changes": changes.model_dump(exclude_none=True)})
 
@@ -288,8 +293,10 @@ def prepare_fade_pause(ctx: Context, fade_id: int, paused: bool) -> dict[str, An
 def prepare_collection_role(ctx: Context, fade_id: int, member_id: int,
                             role: Literal["both", "send", "receive"], follow_deletions: bool = False) -> dict[str, Any]:
     """Prepare changing the direction of a collection in a fade (member_id from get_fade): both, send or
-    receive. follow_deletions lets a send-only collection still lose songs removed elsewhere. You can
-    change your own collections everywhere, and every collection in a fade you own."""
+    receive. follow_deletions lets a send-only collection still lose songs removed elsewhere. Read-only
+    (editable=false) collections can only be role="send" with follow_deletions=false. Widening deletions on
+    a deletion-syncing fade needs the user's approval in Crossfade. You can change your own collections
+    everywhere, and every collection in a fade you own."""
     return actions.prepare(get_db(), _user(ctx), "member_role", {"fade_id": fade_id, "member_id": member_id,
                                                                  "role": role, "follow_deletions": follow_deletions})
 

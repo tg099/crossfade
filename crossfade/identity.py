@@ -227,7 +227,9 @@ class Identity:
             return known[0], None
         try:
             cp = self.counterpart(t, provider)
-        except (ApiError, AuthError):
+        except (AuthError, RateLimited):
+            raise
+        except ApiError:
             return t, None
         if not cp or _is_video(cp) != want_video:
             return t, None

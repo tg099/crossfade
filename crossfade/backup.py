@@ -128,11 +128,12 @@ def restore(db: Database, path: Path, keep_session: str | None = None) -> dict:
     try:
         with db.write_lock:
             src.backup(db.conn)
+            db.migrate()
+            if session and db.val("SELECT 1 FROM users WHERE id=? AND username=?",
+                                  (session["user_id"], session["username"])):
+                db.run("""INSERT OR IGNORE INTO sessions(token_hash,user_id,created_at,expires_at,user_agent)
+                          VALUES(?,?,?,?,?)""", (session["token_hash"], session["user_id"], session["created_at"],
+                                                 session["expires_at"], session["user_agent"]))
     finally:
         src.close()
-    db.migrate()
-    if session and db.val("SELECT 1 FROM users WHERE id=? AND username=?", (session["user_id"], session["username"])):
-        db.run("""INSERT OR IGNORE INTO sessions(token_hash,user_id,created_at,expires_at,user_agent)
-                  VALUES(?,?,?,?,?)""", (session["token_hash"], session["user_id"], session["created_at"],
-                                         session["expires_at"], session["user_agent"]))
     return {**info, "before": before.name if before else None}

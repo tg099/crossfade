@@ -103,14 +103,20 @@ class Catalog:
         seen = set()
         for c in cols:
             seen.add((c.kind, c.id))
-            db.run("""INSERT INTO catalog_sources(account_id,kind,collection_id,name,editable,item_count)
-                      VALUES(?,?,?,?,?,?) ON CONFLICT(account_id,kind,collection_id) DO UPDATE SET
+            db.run("""INSERT INTO catalog_sources(account_id,kind,collection_id,name,editable,included,item_count)
+                      VALUES(?,?,?,?,?,?,?) ON CONFLICT(account_id,kind,collection_id) DO UPDATE SET
                       name=excluded.name, editable=excluded.editable,
                       item_count=COALESCE(excluded.item_count, item_count)""",
-                   (acc_id, c.kind, c.id, c.name, int(c.editable), c.count))
+                   (acc_id, c.kind, c.id, c.name, int(c.editable), int(c.editable), c.count))
         for s in db.all("SELECT id, kind, collection_id FROM catalog_sources WHERE account_id=?", (acc_id,)):
             if (s["kind"], s["collection_id"]) not in seen:
                 db.run("DELETE FROM catalog_sources WHERE id=?", (s["id"],))
+        by_key = {(c.kind, c.id or ""): int(bool(c.editable)) for c in cols}
+        rows = db.all("SELECT id, kind, collection_id, editable FROM line_members WHERE account_id=?", (acc_id,))
+        updates = [(ed, r["id"]) for r in rows
+                   if (ed := by_key.get((r["kind"], r["collection_id"] or ""))) is not None and ed != r["editable"]]
+        if updates:
+            db.many("UPDATE line_members SET editable=? WHERE id=?", updates)
 
     def scan(self) -> dict:
         db, now = self.db, time.time()
@@ -263,9 +269,12 @@ class Catalog:
                    (account_id, PLAYLIST, col.id, col.name, time.time()))
             source_id = db.val("SELECT id FROM catalog_sources WHERE account_id=? AND kind=? AND collection_id=?",
                                (account_id, PLAYLIST, col.id))
-        src = (user_sources(db, self.user_id, [source_id]) if source_id else [None])[0]
+        rows = user_sources(db, self.user_id, [source_id]) if source_id else []
+        src = rows[0] if rows else None
         if not src:
             raise ApiError("Collection not found.")
+        if not src["editable"]:
+            raise ApiError(f"“{src['name']}” is read-only and cannot be edited.")
         prov = self.providers.get(src["account_id"])
         if prov is None:
             raise ApiError(f"{SERVICE_NAMES[src['service']]} is not connected.")
@@ -281,13 +290,13 @@ class Catalog:
             self.progress(f"Searching {SERVICE_NAMES[service]} for “{desc.label()}” …", i, len(todo))
             try:
                 match = self.ident.find(sid, service, prov)
+                if match.accepted("closest"):
+                    found[sid], _ = self.ident.in_format(sid, match.track, prov, src.get("yt_format"))
+                else:
+                    missing.append({"song_id": sid, "title": desc.title, "artist": desc.artist})
             except RateLimited as e:
                 paused, left = e, len(todo) - i      # the rest waits: what was found is added now
                 break
-            if match.accepted("closest"):
-                found[sid], _ = self.ident.in_format(sid, match.track, prov, src.get("yt_format"))
-            else:
-                missing.append({"song_id": sid, "title": desc.title, "artist": desc.artist})
         failed: set[str] = set()
         if found:
             self._check_stop()

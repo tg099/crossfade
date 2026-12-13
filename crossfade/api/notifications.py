@@ -76,6 +76,8 @@ class ChannelEdit(BaseModel):
 def update(channel_id: int, body: ChannelEdit, user: dict = Depends(current_user), db: Database = Depends(db_dep)):
     row = _channel(db, channel_id, user["id"])
     if body.config is not None:
+        if any(v is not None and not isinstance(v, str) for v in body.config.values()):
+            raise HTTPException(400, "Invalid notification settings.")
         old = decrypt(row["config"])
         merged = {**old, **{k: v for k, v in body.config.items() if v is not None}}
         if row["kind"] == "ntfy" and body.config.get("token") == "":

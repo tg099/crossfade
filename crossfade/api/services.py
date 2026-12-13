@@ -254,6 +254,8 @@ def apple_token(body: AppleBody, user: dict = Depends(current_user), db: Databas
     except AuthError as e:
         raise HTTPException(400, "Apple Music doesn't accept this token. Copy the value of "
                                  "“media-user-token” again while you're signed in on music.apple.com.") from e
+    except ApiError as e:
+        raise HTTPException(502, str(e)) from e
     return _save_account(db, user["id"], APPLE, prov.credentials, name)
 
 
@@ -318,6 +320,28 @@ def _account(db: Database, user_id: int, service: str) -> dict:
     return a
 
 
+def cached_editable(account_id: int, kind: str, collection_id: str) -> bool | None:
+    """Whether this collection was marked editable in the last cached collections listing."""
+    cached = _collections_cache.get(account_id)
+    if not cached:
+        return None
+    cid = collection_id or ""
+    for c in cached[1]:
+        if c.get("kind") == kind and (c.get("id") or "") == cid:
+            return bool(c.get("editable", True))
+    return None
+
+
+def _sync_member_editable(db: Database, account_id: int, cols: list[dict]) -> None:
+    """Keep line_members.editable aligned when a playlist gains or loses write access upstream."""
+    by_key = {(c["kind"], c.get("id") or ""): int(bool(c.get("editable", True))) for c in cols}
+    rows = db.all("SELECT id, kind, collection_id, editable FROM line_members WHERE account_id=?", (account_id,))
+    updates = [(ed, r["id"]) for r in rows
+               if (ed := by_key.get((r["kind"], r["collection_id"] or ""))) is not None and ed != r["editable"]]
+    if updates:
+        db.many("UPDATE line_members SET editable=? WHERE id=?", updates)
+
+
 @router.get("/{service}/collections")
 def collections(service: str, refresh: bool = False, user: dict = Depends(current_user),
                 db: Database = Depends(db_dep)):
@@ -333,6 +357,7 @@ def collections(service: str, refresh: bool = False, user: dict = Depends(curren
     except ApiError as e:
         raise HTTPException(502, str(e)) from e
     _collections_cache[a["id"]] = (time.time(), cols)
+    _sync_member_editable(db, a["id"], cols)
     return cols
 
 

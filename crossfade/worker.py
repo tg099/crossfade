@@ -101,7 +101,8 @@ class Worker:
             return True
 
     def end_restore(self) -> None:
-        self.restoring = False
+        with self._lock:
+            self.restoring = False
 
     # ------------------------------------------------------------------ public
     def start_scheduler(self) -> None:
@@ -485,18 +486,22 @@ class Worker:
 
     def _housekeeping(self) -> None:
         """A daily backup and the update check, in the background so syncs aren't held up."""
-        if self._house and not self._house.done():
-            return
+        with self._lock:
+            if self.restoring or (self._house and not self._house.done()):
+                return
         need_backup = config.backup_daily and backup.daily_due(self.db)
         need_update = updates.due(self.db)
         if need_backup or need_update:
-            self._house = self.pool.submit(self._house_run, need_backup, need_update)
+            with self._lock:
+                if self.restoring or (self._house and not self._house.done()):
+                    return
+                self._house = self.pool.submit(self._house_run, need_backup, need_update)
 
     def _house_run(self, need_backup: bool, need_update: bool) -> None:
         try:
             if need_backup and not self.restoring:
                 self.db.backup("daily")
-            if need_update:
+            if need_update and not self.restoring:
                 updates.check(self.db)
         except Exception:  # noqa: BLE001
             log.error("housekeeping: %s", traceback.format_exc())
@@ -522,7 +527,8 @@ class Worker:
         except Exception:  # noqa: BLE001
             log.error("login check: %s", traceback.format_exc())
         finally:
-            self._checking.discard(account_id)
+            with self._lock:
+                self._checking.discard(account_id)
 
 
 CHECK_EVERY = 12 * 3600

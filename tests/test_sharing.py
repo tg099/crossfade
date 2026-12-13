@@ -121,7 +121,8 @@ def test_invite_reveals_nothing_until_joined(trio):
     asked = anna.get(f"/api/lines/{f['id']}").json()
     assert [m["user_name"] for m in asked["members"]] == ["Anna"]
     req = asked["invites"][0]["request"]
-    assert set(req) == {"service", "kind", "collection_name", "role", "follow_deletions", "create", "requested_at"}
+    assert set(req) == {"service", "kind", "collection_name", "role", "follow_deletions", "create", "editable",
+                        "requested_at"}
     assert (req["service"], req["collection_name"], req["role"]) == ("apple", "Ben's summer", "send")
     # only the owner approves
     assert ben.post(f"/api/lines/{f['id']}/invites/{inv['id']}/approve", json={}, headers=H).status_code == 404

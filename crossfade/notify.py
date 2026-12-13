@@ -10,10 +10,13 @@ text) stay as the service said them.
 """
 from __future__ import annotations
 
+import ipaddress
 import json
 import logging
+import os
 import re
 import smtplib
+import socket
 import ssl
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -137,12 +140,13 @@ ASSISTANT_DELETES: dict[str, dict[str, str]] = {
     "en": {"fade_delete": "delete a fade", "remove_songs": "remove songs", "dedupe": "remove duplicates",
            "playlists": "delete or merge playlists", "restore": "reset a collection to an earlier state",
            "sync": "carry out held deletions", "fade_create": "create a fade that syncs deletions",
-           "fade_update": "let a fade delete more"},
+           "fade_update": "let a fade delete more", "member_role": "let a collection receive deletions"},
     "de": {"fade_delete": "einen Fade löschen", "remove_songs": "Songs entfernen", "dedupe": "Duplikate entfernen",
            "playlists": "Playlists löschen oder zusammenführen",
            "restore": "eine Sammlung auf einen früheren Stand zurücksetzen",
            "sync": "zurückgehaltene Löschungen ausführen", "fade_create": "einen Fade mit Löschabgleich anlegen",
-           "fade_update": "einem Fade mehr Löschungen erlauben"},
+           "fade_update": "einem Fade mehr Löschungen erlauben",
+           "member_role": "einer Sammlung Löschungen erlauben"},
 }
 
 
@@ -174,22 +178,64 @@ def text(lang: str, key: str, **v) -> tuple[str, str]:
 
 
 # ---------------------------------------------------------------------- channel settings
+_BLOCKED_NETS = (
+    ipaddress.ip_network("0.0.0.0/8"),
+    ipaddress.ip_network("127.0.0.0/8"),
+    ipaddress.ip_network("169.254.0.0/16"),
+    ipaddress.ip_network("224.0.0.0/4"),
+    ipaddress.ip_network("240.0.0.0/4"),
+    ipaddress.ip_network("::/128"),
+    ipaddress.ip_network("::1/128"),
+    ipaddress.ip_network("fe80::/10"),
+    ipaddress.ip_network("ff00::/8"),
+)
+_PRIVATE_NETS = (
+    ipaddress.ip_network("10.0.0.0/8"),
+    ipaddress.ip_network("172.16.0.0/12"),
+    ipaddress.ip_network("192.168.0.0/16"),
+    ipaddress.ip_network("100.64.0.0/10"),
+    ipaddress.ip_network("fc00::/7"),
+)
+
+
+def _str_field(cfg: dict, key: str, default: str = "") -> str:
+    val = cfg.get(key)
+    if val is None:
+        return default
+    if not isinstance(val, str):
+        raise ChannelError("Invalid notification settings.")
+    return val
+
+
+def _check_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> None:
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
+        ip = ip.ipv4_mapped
+    if (ip.is_loopback or ip.is_link_local or ip.is_unspecified or ip.is_multicast
+            or any(ip in net for net in _BLOCKED_NETS)):
+        raise ChannelError("This notification address is not allowed.")
+    block_private = os.environ.get("CROSSFADE_BLOCK_PRIVATE_WEBHOOKS", "").strip().lower() in ("1", "true", "yes")
+    if block_private and (ip.is_private or any(ip in net for net in _PRIVATE_NETS)):
+        raise ChannelError("Private network notification addresses are not allowed.")
+
+
 def clean_config(kind: str, cfg: dict) -> dict:
     """Validate what the user entered for a channel; returns the stored form."""
+    if not isinstance(cfg, dict):
+        raise ChannelError("Invalid notification settings.")
     if kind == "ntfy":
-        server = (cfg.get("server") or NTFY_DEFAULT).strip().rstrip("/")
+        server = (_str_field(cfg, "server") or NTFY_DEFAULT).strip().rstrip("/")
         _http_url(server, "ntfy server")
-        topic = (cfg.get("topic") or "").strip()
+        topic = _str_field(cfg, "topic").strip()
         if not TOPIC.fullmatch(topic):
             raise ChannelError("Topic: 1–64 letters, digits, hyphens or underscores.")
-        token = (cfg.get("token") or "").strip() or None
+        token = _str_field(cfg, "token").strip() or None
         return {"server": server, "topic": topic, "token": token}
     if kind == "webhook":
-        url = (cfg.get("url") or "").strip()
+        url = _str_field(cfg, "url").strip()
         _http_url(url, "Webhook URL")
         return {"url": url}
     if kind == "email":
-        to = (cfg.get("to") or "").strip()
+        to = _str_field(cfg, "to").strip()
         if not EMAIL.fullmatch(to) or len(to) > 254:
             raise ChannelError("That doesn't look like an e-mail address.")
         return {"to": to}
@@ -198,8 +244,32 @@ def clean_config(kind: str, cfg: dict) -> dict:
 
 def _http_url(url: str, what: str) -> None:
     u = urlparse(url)
-    if u.scheme not in ("http", "https") or not u.netloc or len(url) > 2000:
+    host = (u.hostname or "").strip().rstrip(".").lower()
+    if u.scheme not in ("http", "https") or not u.netloc or not host or len(url) > 2000:
         raise ChannelError(f"{what} must be an http(s) address.")
+    if host in ("localhost", "metadata", "metadata.google.internal") or host.endswith(".localhost"):
+        raise ChannelError("This notification address is not allowed.")
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return
+    _check_ip(ip)
+
+
+def _check_target(url: str, what: str) -> None:
+    """Validate URL scheme/host and resolve DNS to block loopback/metadata/disallowed IPs before send."""
+    _http_url(url, what)
+    u = urlparse(url)
+    host = (u.hostname or "").strip().rstrip(".")
+    port = u.port or (443 if u.scheme == "https" else 80)
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except socket.gaierror as e:
+        raise httpx.ConnectError("DNS resolution failed.") from e
+    if not infos:
+        raise httpx.ConnectError("DNS resolution failed.")
+    for info in infos:
+        _check_ip(ipaddress.ip_address(info[4][0]))
 
 
 def public_config(kind: str, cfg: dict) -> dict:
@@ -257,14 +327,16 @@ def save_smtp(db: Database, body: dict) -> None:
 def _send(kind: str, cfg: dict, msg: dict, smtp: dict | None) -> None:
     title, text, link = msg["title"], msg["message"], msg.get("url")
     if kind == "ntfy":
+        _check_target(cfg["server"], "ntfy server")
         headers = {"Authorization": f"Bearer {cfg['token']}"} if cfg.get("token") else {}
         body = {"topic": cfg["topic"], "title": title, "message": text, "tags": [msg.get("tag") or "musical_note"],
                 "priority": 4 if msg.get("urgent") else 3}
         if link:
             body["click"] = link
-        r = httpx.post(cfg["server"] + "/", json=body, headers=headers, timeout=20)
+        r = httpx.post(cfg["server"] + "/", json=body, headers=headers, timeout=20, follow_redirects=False)
         r.raise_for_status()
     elif kind == "webhook":
+        _check_target(cfg["url"], "Webhook URL")
         flavor = webhook_flavor(cfg["url"])
         line = f"{text}\n{link}" if link else text
         if flavor == "discord":
@@ -274,7 +346,7 @@ def _send(kind: str, cfg: dict, msg: dict, smtp: dict | None) -> None:
         else:
             body = {"source": "crossfade", "event": msg["event"], "title": title, "message": text, "url": link,
                     "ts": msg["ts"]}
-        r = httpx.post(cfg["url"], json=body, timeout=20)
+        r = httpx.post(cfg["url"], json=body, timeout=20, follow_redirects=False)
         r.raise_for_status()
     elif kind == "email":
         if not smtp:
@@ -304,8 +376,14 @@ def _deliver(db: Database, channel: dict, msg: dict) -> str | None:
         else:
             _send(channel["kind"], cfg, msg, smtp_settings(db) if channel["kind"] == "email" else None)
         err = None
+    except ChannelError as e:
+        err = str(e)
     except httpx.HTTPStatusError as e:
         err = f"HTTP {e.response.status_code}"
+    except httpx.TimeoutException:
+        err = "Request timed out."
+    except httpx.HTTPError:
+        err = "Could not reach the notification server."
     except Exception as e:  # noqa: BLE001 – any failure is shown on the channel, never raised
         err = f"{type(e).__name__}: {e}"[:300]
     db.run("UPDATE notify_channels SET last_sent_at=?, last_error=? WHERE id=?",

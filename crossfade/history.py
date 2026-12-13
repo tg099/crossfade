@@ -84,6 +84,19 @@ def collection_name(db: Database, account_id: int, kind: str, collection_id: str
     return name or NAMES.get(kind, "Playlist")
 
 
+def is_editable(db: Database, account_id: int, kind: str, collection_id: str) -> bool:
+    """Whether this collection can be edited (False if known read-only in catalog or fades)."""
+    cid = collection_id or ""
+    src = db.one("SELECT editable FROM catalog_sources WHERE account_id=? AND kind=? AND collection_id=?",
+                 (account_id, kind, cid))
+    if src is not None and not src["editable"]:
+        return False
+    if db.val("SELECT 1 FROM line_members WHERE account_id=? AND kind=? AND collection_id=? AND editable=0 LIMIT 1",
+              (account_id, kind, cid)):
+        return False
+    return True
+
+
 def collections(db: Database, user_id: int) -> list[dict]:
     rows = db.all("""SELECT s.account_id, a.service, s.kind, s.collection_id, COUNT(*) AS snapshots,
                      MIN(s.taken_at) AS first, MAX(s.last_seen) AS last_seen,
@@ -93,6 +106,7 @@ def collections(db: Database, user_id: int) -> list[dict]:
                      GROUP BY s.account_id, s.kind, s.collection_id""", (user_id,))
     for r in rows:
         r["name"] = collection_name(db, r["account_id"], r["kind"], r["collection_id"])
+        r["editable"] = is_editable(db, r["account_id"], r["kind"], r["collection_id"])
         r["fades"] = db.val("SELECT COUNT(DISTINCT line_id) FROM line_members WHERE account_id=? AND kind=? "
                             "AND collection_id=?", (r["account_id"], r["kind"], r["collection_id"]))
     rows.sort(key=lambda r: (r["service"], {"liked": 0, "library": 1}.get(r["kind"], 2), r["name"].lower()))
@@ -160,11 +174,14 @@ def restore(db: Database, user_id: int, providers: dict, snapshot_id: int, mode:
     snap = own_snapshot(db, snapshot_id, user_id)
     if not snap:
         raise ApiError("Snapshot not found.")
+    kind, cid, svc = snap["kind"], snap["collection_id"], snap["service"]
+    name = collection_name(db, snap["account_id"], kind, cid)
+    if not is_editable(db, snap["account_id"], kind, cid):
+        raise ApiError(f"“{name}” is read-only and cannot be edited.")
     prov = providers.get(snap["account_id"])
     if prov is None:
         raise AuthError(f"{SERVICE_NAMES.get(snap['service'], snap['service'])} is not connected.")
-    kind, cid, svc = snap["kind"], snap["collection_id"], snap["service"]
-    label = f"{SERVICE_NAMES.get(svc, svc)} · {collection_name(db, snap['account_id'], kind, cid)}"
+    label = f"{SERVICE_NAMES.get(svc, svc)} · {name}"
     progress(f"Reading {label} …", 0, 0)
     current = prov.read(kind, cid)
     capture(db, snap["account_id"], kind, cid, [t.id for t in current], "sync")   # the state before

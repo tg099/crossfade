@@ -212,7 +212,7 @@ def _merged_fade(db: Database, uid: int, fade_id: int, changes: dict) -> tuple[d
     current["members"] = [{"service": m["service"], "kind": m["kind"], "collection_id": m["collection_id"],
                            "collection_name": m["collection_name"], "role": m["role"],
                            "follow_deletions": bool(m["follow_deletions"]), "rule": m["rule"],
-                           "move_sorted": m["move_sorted"]}
+                           "move_sorted": m["move_sorted"], "editable": bool(m["editable"])}
                           for m in lines._members(db, fade_id, uid) if m["mine"]]
     wanted = {k: v for k, v in changes.items() if v is not None}
     try:
@@ -242,7 +242,7 @@ def _widens_deletions(db: Database, uid: int, line: dict | None, body: lines.Lin
         return True
     before = {(m["service"], m["kind"], m["collection_id"]): _receives_deletions(m["role"], m["follow_deletions"])
               for m in lines._members(db, line["id"], uid) if m["mine"]}
-    return any(before.get((m.service, m.kind, m.collection_id)) is False
+    return any(not m.create and not before.get((m.service, m.kind, m.collection_id))
                and _receives_deletions(m.role, m.follow_deletions) for m in body.members)
 
 
@@ -294,6 +294,8 @@ def validate(db: Database, user: dict, operation: str, params: dict) -> tuple[st
     if operation in ("resolve_issue", "ignore_issue", "restore_issue"):
         row = lines._issue(db, params["fade_id"], params["issue_id"], uid)
         if operation == "resolve_issue":
+            if not row["editable"]:
+                raise HTTPException(400, f"“{row['collection_name']}” is read-only and cannot be edited.")
             body = lines.ResolveBody.model_validate({"target": params["target"]})
             params = {"fade_id": params["fade_id"], "issue_id": params["issue_id"], **body.model_dump()}
         else:
@@ -310,12 +312,22 @@ def validate(db: Database, user: dict, operation: str, params: dict) -> tuple[st
                 raise HTTPException(404, "Collection not found.")
         else:
             member = lines._own_member(db, line["id"], params["member_id"], uid)
-        return "manage", False, {"fade_id": line["id"], "member_id": member["id"], **body.model_dump()}, {
+        if not member["editable"]:
+            if body.role != "send":
+                raise HTTPException(400, f"“{member['collection_name']}” is read-only and can only send.")
+            if body.follow_deletions:
+                raise HTTPException(400, f"“{member['collection_name']}” is read-only and cannot follow deletions.")
+        deletes = (bool(line["sync_deletions"])
+                   and not _receives_deletions(member["role"], bool(member["follow_deletions"]))
+                   and _receives_deletions(body.role, body.follow_deletions))
+        return "manage", deletes, {"fade_id": line["id"], "member_id": member["id"], **body.model_dump()}, {
             "fade": line["name"], "collection": member["collection_name"], **body.model_dump()}
     if operation == "replace_version":
         lines._visible_or_404(db, params["fade_id"], uid)
         lines._song_in_fade(db, params["fade_id"], params["song_id"])
         member = lines._own_member(db, params["fade_id"], params["member_id"], uid)
+        if not member["editable"]:
+            raise HTTPException(400, f"“{member['collection_name']}” is read-only and cannot be edited.")
         body = lines.ReplaceBody.model_validate(params)
         return "manage", False, {"fade_id": params["fade_id"], "song_id": params["song_id"], **body.model_dump()}, {
             "song_id": params["song_id"], "collection": member["collection_name"], "target": body.target,
@@ -337,7 +349,10 @@ def validate(db: Database, user: dict, operation: str, params: dict) -> tuple[st
             music.require_songs(db, uid, group.songs)
             if db.val("SELECT song_id FROM song_refs WHERE service=? AND ref_id=?", group.keep) not in group.songs:
                 raise HTTPException(400, "The chosen version does not belong to these songs.")
-        catalog._own_sources(db, uid, {c[0] for c in body.copies})
+        copy_sources = catalog._own_sources(db, uid, {c[0] for c in body.copies})
+        locked = [s["name"] for s in copy_sources.values() if not s["editable"]]
+        if locked:
+            raise HTTPException(400, f"“{locked[0]}” can't be edited.")
         return "manage", True, body.model_dump(), body.model_dump()
     if operation == "playlists":
         body = catalog.PlaylistsBody.model_validate(params)
@@ -356,6 +371,9 @@ def validate(db: Database, user: dict, operation: str, params: dict) -> tuple[st
                                                     "sources": [details[sid] for sid in sources]}
     if operation == "restore":
         snap = history.snapshot(params["snapshot_id"], user, db)
+        if not snap["editable"]:
+            name = history.history.collection_name(db, snap["account_id"], snap["kind"], snap["collection_id"])
+            raise HTTPException(400, f"“{name}” is read-only and cannot be edited.")
         body = history.RestoreBody.model_validate(params)
         if body.mode == "exact" and body.only is not None:
             raise HTTPException(400, "An exact restore applies to the complete snapshot.")

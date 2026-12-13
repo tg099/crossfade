@@ -188,7 +188,8 @@ def accept_invite(invite_id: int, body: MemberIn, user: dict = Depends(current_u
         raise HTTPException(409, "This collection is already in the fade.")
     request = {"service": body.service, "kind": member["kind"], "collection_id": member["collection_id"],
                "collection_name": member["collection_name"], "role": member["role"],
-               "follow_deletions": bool(member["follow_deletions"]), "create": bool(body.create)}
+               "follow_deletions": bool(member["follow_deletions"]), "create": bool(body.create),
+               "editable": bool(member["editable"])}
     db.run("UPDATE fade_invites SET request=?, requested_at=? WHERE id=?",
            (json.dumps(request), time.time(), invite_id))
     fade = db.val("SELECT name FROM lines WHERE id=?", (inv["line_id"],)) or "your fade"

@@ -211,12 +211,16 @@ def test_webhook_payloads(monkeypatch):
     class R:
         def raise_for_status(self):
             pass
-    monkeypatch.setattr(notify.httpx, "post", lambda url, json=None, headers=None, timeout=None: (posted.append((url, json, headers)), R())[1])
+    monkeypatch.setattr(notify.socket, "getaddrinfo", lambda host, port, **kw: [(0, 0, 0, "", ("192.168.1.50", port))])
+    monkeypatch.setattr(notify.httpx, "post",
+                        lambda url, json=None, headers=None, timeout=None, follow_redirects=None: (
+                            posted.append((url, json, headers, follow_redirects)), R())[1])
     msg = {"event": "auth", "title": "T", "message": "M", "url": "https://x/y", "ts": 1}
     notify._send("webhook", {"url": "https://discord.com/api/webhooks/1/a"}, msg, None)
     notify._send("webhook", {"url": "https://hooks.slack.com/services/a"}, msg, None)
     notify._send("webhook", {"url": "https://ha.local/api/webhook/x"}, msg, None)
     notify._send("ntfy", {"server": "https://ntfy.sh", "topic": "t", "token": "tok"}, msg, None)
+    assert all(p[3] is False for p in posted)
     assert posted[0][1]["content"].startswith("**T**")
     assert posted[1][1] == {"text": "*T*\nM\nhttps://x/y"}
     assert posted[2][1]["event"] == "auth" and posted[2][1]["source"] == "crossfade"

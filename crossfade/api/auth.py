@@ -75,6 +75,7 @@ def _login(db: Database, response: Response, request: Request, user_id: int) -> 
             (request.headers.get("user-agent") or "")[:200]))
     db.run("DELETE FROM sessions WHERE expires_at < ?", (time.time(),))
     _set_cookie(response, request, SESSION_COOKIE, tok, config.session_days * 86400)
+    response.delete_cookie(RETURN_COOKIE, path="/")
 
 
 def impersonate(db: Database, response: Response, request: Request, admin: dict, user_id: int) -> None:
@@ -251,8 +252,8 @@ def change_password(body: PasswordBody, request: Request, user: dict = Depends(o
     if body.new == body.current:
         raise HTTPException(400, "Choose a new password.")
     db.run("UPDATE users SET password_hash=?, must_change_password=0 WHERE id=?", (hash_password(body.new), user["id"]))
-    # sign out other sessions
-    db.run("DELETE FROM sessions WHERE user_id=? AND token_hash<>?",
-           (user["id"], token_hash(request.cookies.get(SESSION_COOKIE, ""))))
+    # sign out other sessions (and any active impersonation visits started by this user)
+    db.run("DELETE FROM sessions WHERE (user_id=? OR impersonator_id=?) AND token_hash<>?",
+           (user["id"], user["id"], token_hash(request.cookies.get(SESSION_COOKIE, ""))))
     revoke_mcp(db, user["id"])
     return {"ok": True}

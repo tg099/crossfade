@@ -92,7 +92,7 @@ def catalog(user: dict = Depends(current_user), db: Database = Depends(db_dep)):
 def song(song_id: int, user: dict = Depends(current_user), db: Database = Depends(db_dep)):
     """Where a song is, in which version, and in which lines."""
     uid = user["id"]
-    rows = db.all("""SELECT sr.*, ci.source_id, ci.ref_id AS rid, ci.first_seen, s.name, s.kind, a.service AS svc
+    rows = db.all("""SELECT sr.*, ci.source_id, ci.ref_id AS rid, ci.first_seen, s.name, s.kind, s.editable, a.service AS svc
                      FROM catalog_items ci JOIN catalog_sources s ON s.id=ci.source_id
                      JOIN accounts a ON a.id=s.account_id
                      LEFT JOIN song_refs sr ON sr.service=a.service AND sr.ref_id=ci.ref_id
@@ -111,7 +111,7 @@ def song(song_id: int, user: dict = Depends(current_user), db: Database = Depend
                 info["notes"] = matcher.assess(origin, t).notes
             refs[key] = info
         refs[key]["collections"].append({"source_id": r["source_id"], "name": r["name"], "kind": r["kind"],
-                                         "first_seen": r["first_seen"]})
+                                         "editable": bool(r["editable"]), "first_seen": r["first_seen"]})
     lines = db.all(f"""SELECT l.id, l.name, l.color FROM line_items li JOIN lines l ON l.id=li.line_id
                        WHERE {VISIBLE} AND li.song_id=? ORDER BY l.position, l.id""", (uid, uid, song_id))
     return {"song_id": song_id, "origin": origin.to_dict(), "refs": list(refs.values()), "lines": lines}
@@ -253,7 +253,10 @@ def dedupe(body: DedupeBody, user: dict = Depends(current_user), db: Database = 
             raise HTTPException(400, "None of these songs are in your library.")
         if db.val("SELECT song_id FROM song_refs WHERE service=? AND ref_id=?", g.keep) not in g.songs:
             raise HTTPException(400, "The chosen version doesn't belong to these songs.")
-    _own_sources(db, uid, {c[0] for c in body.copies})
+    copy_sources = _own_sources(db, uid, {c[0] for c in body.copies})
+    locked = [s["name"] for s in copy_sources.values() if not s["editable"]]
+    if locked:
+        raise HTTPException(400, f"“{locked[0]}” can't be edited.")
     return _start(uid, "dedupe", {"groups": [{"songs": g.songs, "keep": list(g.keep)} for g in body.groups],
                                   "copies": [list(c) for c in body.copies]})
 

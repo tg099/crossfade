@@ -18,6 +18,7 @@ from ..models import PLAYLIST, SERVICE_NAMES, SERVICES, ApiError, AuthError, Tra
 from ..providers import build_provider
 from ..sharing import VISIBLE, are_friends, notify, participants, public_person, visible_line
 from ..worker import get_worker
+from . import services as services_api
 from .deps import current_user, db_dep
 
 router = APIRouter(prefix="/api/lines", tags=["lines"])
@@ -71,6 +72,7 @@ def _members(db: Database, line_id: int, viewer: int | None = None) -> list[dict
         r["initialized"] = bool(r["initialized"])
         r["follow_deletions"] = bool(r["follow_deletions"])
         r["move_sorted"] = bool(r["move_sorted"])
+        r["editable"] = bool(r["editable"])
         try:
             r["rule"] = sorting.parse(r["rule"]).model_dump() if r["rule"] else None
         except ValueError:
@@ -88,7 +90,8 @@ def _warnings(db: Database, line: dict, members: list[dict], viewer: int) -> lis
         w.append({"kind": "too_few", "text": "A fade needs at least two collections."})
     if members and not any(m["role"] in ("both", "send") for m in members):
         w.append({"kind": "no_sender", "text": "No collection sends, so nothing can be synced."})
-    if members and not any(m["role"] in ("both", "receive") or (m["follow_deletions"] and line["sync_deletions"])
+    if members and not any(m["editable"] and (m["role"] in ("both", "receive")
+                                              or (m["follow_deletions"] and line["sync_deletions"]))
                            for m in members):
         w.append({"kind": "no_receiver", "text": "No collection receives, so nothing will change."})
     for m in members:
@@ -100,12 +103,16 @@ def _warnings(db: Database, line: dict, members: list[dict], viewer: int) -> lis
             w.append({"kind": "auth", "member_id": m["id"],
                       "text": (m["account_message"] or "Sign-in expired.") if not whose
                       else f"{SERVICE_NAMES[m['service']]}{whose}: sign-in expired."})
+        if not m["editable"] and (m["role"] != "send" or m["follow_deletions"] or m["move_sorted"]):
+            w.append({"kind": "read_only", "member_id": m["id"],
+                      "text": f"“{m['collection_name']}” is now read-only and can't receive changes. Change its direction to Sends."})
         # The same collection receiving deletions from two lines can bounce songs between them.
         # Only told to the collection's owner: a friend's other fades are none of your business.
-        if (m["role"] in ("both", "receive") or m["follow_deletions"]) and line["sync_deletions"] \
+        if m["editable"] and (m["role"] in ("both", "receive") or m["follow_deletions"]) and line["sync_deletions"] \
                 and m["user_id"] == viewer:
             others = db.all("""SELECT l.id, l.name FROM line_members x JOIN lines l ON l.id=x.line_id
                                WHERE x.account_id=? AND x.kind=? AND x.collection_id=? AND x.line_id<>?
+                                 AND x.editable=1
                                  AND (x.role IN ('both','receive') OR x.follow_deletions=1)
                                  AND l.sync_deletions=1""",
                             (m["account_id"], m["kind"], m["collection_id"], line["id"]))
@@ -255,6 +262,7 @@ class MemberIn(BaseModel):
                                       "(sorting into playlists). Leave out to take every song.")
     move_sorted: bool = Field(False, description="Sending collections only: remove a song here once it is sorted "
                               "into every rule collection it fits (an inbox like liked songs).")
+    editable: bool = True
 
 
 class LineIn(BaseModel):
@@ -279,6 +287,24 @@ class LineIn(BaseModel):
         return v.upper()
 
 
+def _known_editable(db: Database, account_id: int, kind: str, collection_id: str) -> bool | None:
+    """Server-side knowledge of whether a collection can be modified."""
+    if kind != PLAYLIST:
+        return True
+    cached = services_api.cached_editable(account_id, kind, collection_id)
+    if cached is not None:
+        return cached
+    row = db.one("SELECT editable FROM catalog_sources WHERE account_id=? AND kind=? AND collection_id=?",
+                 (account_id, kind, collection_id))
+    if row is not None:
+        return bool(row["editable"])
+    row = db.one("SELECT editable FROM line_members WHERE account_id=? AND kind=? AND collection_id=? LIMIT 1",
+                 (account_id, kind, collection_id))
+    if row is not None:
+        return bool(row["editable"])
+    return None
+
+
 def _resolve_members(db: Database, user_id: int, members: list[MemberIn], create: bool = True) -> list[dict]:
     """create=False only checks: a playlist to be created is not created yet (a join request
     creates it once the owner approves)."""
@@ -294,7 +320,8 @@ def _resolve_members(db: Database, user_id: int, members: list[MemberIn], create
         if m.kind == PLAYLIST and m.create and not create:
             out.append({"account_id": acc["id"], "kind": m.kind, "collection_id": "",
                         "collection_name": m.collection_name.strip(), "role": m.role,
-                        "follow_deletions": int(m.follow_deletions and m.role == "send"), **_sorting(m)})
+                        "follow_deletions": int(m.follow_deletions and m.role == "send"),
+                        "editable": 1, **_sorting(m)})
             continue
         if m.kind == PLAYLIST and m.create:
             try:
@@ -302,8 +329,19 @@ def _resolve_members(db: Database, user_id: int, members: list[MemberIn], create
             except (AuthError, ApiError) as e:
                 raise HTTPException(502, f"Couldn't create the playlist on {SERVICE_NAMES[m.service]}: {e}") from e
             m.collection_id = col.id
-        if m.kind == PLAYLIST and not m.collection_id:
-            raise HTTPException(400, "Please choose a playlist.")
+            editable = True
+        else:
+            if m.kind == PLAYLIST and not m.collection_id:
+                raise HTTPException(400, "Please choose a playlist.")
+            known = _known_editable(db, acc["id"], m.kind, m.collection_id)
+            editable = (known if known is not None else True) and bool(m.editable)
+        if not editable:
+            if m.role != "send":
+                raise HTTPException(400, f"“{m.collection_name}” is read-only and can only send.")
+            if m.follow_deletions:
+                raise HTTPException(400, f"“{m.collection_name}” is read-only and cannot follow deletions.")
+            if m.move_sorted:
+                raise HTTPException(400, f"“{m.collection_name}” is read-only and cannot remove sorted songs.")
         key = (acc["id"], m.kind, m.collection_id)
         if key in seen:
             raise HTTPException(400, f"“{m.collection_name}” is in the fade twice.")
@@ -311,7 +349,8 @@ def _resolve_members(db: Database, user_id: int, members: list[MemberIn], create
         out.append({"account_id": acc["id"], "kind": m.kind, "collection_id": m.collection_id,
                     "collection_name": m.collection_name.strip(), "role": m.role,
                     # only meaningful for a member that does not receive anyway
-                    "follow_deletions": int(m.follow_deletions and m.role == "send"), **_sorting(m)})
+                    "follow_deletions": int(m.follow_deletions and m.role == "send"),
+                    "editable": int(editable), **_sorting(m)})
     return out
 
 
@@ -336,9 +375,9 @@ def create_line(body: LineIn, user: dict = Depends(current_user), db: Database =
                          now, now)).lastrowid
         for i, m in enumerate(members):
             c.execute("""INSERT INTO line_members(line_id,account_id,kind,collection_id,collection_name,role,
-                         follow_deletions,position,rule,move_sorted) VALUES(?,?,?,?,?,?,?,?,?,?)""",
+                         follow_deletions,position,rule,move_sorted,editable) VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
                       (lid, m["account_id"], m["kind"], m["collection_id"], m["collection_name"], m["role"],
-                       m["follow_deletions"], i, m["rule"], m["move_sorted"]))
+                       m["follow_deletions"], i, m["rule"], m["move_sorted"], m["editable"]))
     return get_line(lid, user, db)
 
 
@@ -353,6 +392,8 @@ def update_line(line_id: int, body: LineIn, user: dict = Depends(current_user), 
     if len(body.members) + len(guests) > 12:     # checked first: resolving may create playlists
         raise HTTPException(400, "At most 12 collections per fade.")
     members = _resolve_members(db, user["id"], body.members)
+    if get_worker().job(line_id):
+        raise HTTPException(409, "The fade is syncing right now. Wait until it's done.")
     existing = {(m["account_id"], m["kind"], m["collection_id"]): m for m in current if m["mine"]}
     keep_ids = set()
     with db.tx() as c:
@@ -366,14 +407,14 @@ def update_line(line_id: int, body: LineIn, user: dict = Depends(current_user), 
             if old:   # keep its sync state
                 keep_ids.add(old["id"])
                 c.execute("UPDATE line_members SET role=?, follow_deletions=?, position=?, collection_name=?, "
-                          "rule=?, move_sorted=? WHERE id=?",
+                          "rule=?, move_sorted=?, editable=? WHERE id=?",
                           (m["role"], m["follow_deletions"], i, m["collection_name"], m["rule"], m["move_sorted"],
-                           old["id"]))
+                           m["editable"], old["id"]))
             else:
                 c.execute("""INSERT INTO line_members(line_id,account_id,kind,collection_id,collection_name,role,
-                             follow_deletions,position,rule,move_sorted) VALUES(?,?,?,?,?,?,?,?,?,?)""",
+                             follow_deletions,position,rule,move_sorted,editable) VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
                           (line_id, m["account_id"], m["kind"], m["collection_id"], m["collection_name"], m["role"],
-                           m["follow_deletions"], i, m["rule"], m["move_sorted"]))
+                           m["follow_deletions"], i, m["rule"], m["move_sorted"], m["editable"]))
         for old in existing.values():
             if old["id"] not in keep_ids:
                 c.execute("DELETE FROM line_members WHERE id=?", (old["id"],))
@@ -621,7 +662,8 @@ def issues(line_id: int, user: dict = Depends(current_user), db: Database = Depe
 
 def _issue(db: Database, line_id: int, issue_id: int, user_id: int) -> dict:
     _visible_or_404(db, line_id, user_id)
-    row = db.one("""SELECT i.*, m.kind AS member_kind, m.collection_id, a.service, a.id AS account_id
+    row = db.one("""SELECT i.*, m.kind AS member_kind, m.collection_id, m.collection_name, m.editable,
+                    a.service, a.id AS account_id
                     FROM issues i JOIN line_members m ON m.id=i.member_id JOIN accounts a ON a.id=m.account_id
                     WHERE i.id=? AND i.line_id=? AND a.user_id=?""", (issue_id, line_id, user_id))
     if not row:
@@ -639,6 +681,8 @@ def resolve_issue(line_id: int, issue_id: int, body: ResolveBody, user: dict = D
     if get_worker().job(line_id):
         raise HTTPException(409, "The fade is syncing right now.")
     row = _issue(db, line_id, issue_id, user["id"])
+    if not row["editable"]:
+        raise HTTPException(400, f"“{row['collection_name']}” is read-only and cannot be edited.")
     acc = db.one("SELECT * FROM accounts WHERE id=?", (row["account_id"],))
     try:
         prov = build_provider(db, acc)
@@ -646,8 +690,6 @@ def resolve_issue(line_id: int, issue_id: int, body: ResolveBody, user: dict = D
         if not tid:
             raise HTTPException(400, f"That's not a valid {SERVICE_NAMES[row['service']]} link or ID.")
         t = prov.track(tid) or Track(service=row["service"], id=tid, title="")
-        ident = Identity(db)
-        dropped = ident.link(row["song_id"], t)
         failed = prov.add(row["member_kind"], row["collection_id"], [t])
     except AuthError as e:
         raise HTTPException(400, str(e)) from e
@@ -656,7 +698,7 @@ def resolve_issue(line_id: int, issue_id: int, body: ResolveBody, user: dict = D
     if failed:
         raise HTTPException(502, f"{SERVICE_NAMES[row['service']]} refused to add it.")
     # the choice counts everywhere: other fades (friends' too) waiting for the song there take it
-    ident.pin(row["song_id"], t, user["id"])
+    dropped = Identity(db).pin(row["song_id"], t, user["id"])
     with db.tx() as c:
         c.execute("INSERT OR REPLACE INTO member_items(member_id,song_id,ref_id,confirmed,excluded,misses) "
                   "VALUES(?,?,?,0,0,0)", (row["member_id"], row["song_id"], t.id))
@@ -724,6 +766,7 @@ def _song_detail(db: Database, line_id: int, song_id: int) -> dict:
             r = db.one("SELECT * FROM song_refs WHERE service=? AND ref_id=?", (m["service"], it["ref_id"]))
             ref = Identity._track(r) if r else None
         info = {"member_id": m["id"], "service": m["service"], "collection_name": m["collection_name"],
+                "editable": bool(m["editable"]),
                 "state": ("ok" if it["confirmed"] else "excluded" if it["excluded"] else "pending") if it else "missing",
                 "track": ref.to_dict() if ref else None, "version": None, "exact": None, "notes": [],
                 "manual": bool(ref) and manual.get(m["service"]) == ref.id}
@@ -792,6 +835,8 @@ def version_candidates(line_id: int, song_id: int, body: MemberRef, user: dict =
     _visible_or_404(db, line_id, user["id"])
     _song_in_fade(db, line_id, song_id)
     m = _own_member(db, line_id, body.member_id, user["id"])
+    if not m["editable"]:
+        raise HTTPException(400, f"“{m['collection_name']}” is read-only and cannot be edited.")
     acc = db.one("SELECT * FROM accounts WHERE id=?", (m["account_id"],))
     origin = Identity(db).describe(song_id, away_from=m["service"])
     try:
@@ -831,6 +876,8 @@ def replace_version(line_id: int, song_id: int, body: ReplaceBody, user: dict = 
         raise HTTPException(409, "The fade is syncing right now.")
     _song_in_fade(db, line_id, song_id)
     m = _own_member(db, line_id, body.member_id, user["id"])
+    if not m["editable"]:
+        raise HTTPException(400, f"“{m['collection_name']}” is read-only and cannot be edited.")
     acc = db.one("SELECT * FROM accounts WHERE id=?", (m["account_id"],))
     item = db.one("SELECT * FROM member_items WHERE member_id=? AND song_id=?", (m["id"], song_id))
     try:
@@ -876,7 +923,7 @@ def join_request(inv: dict) -> dict | None:
     r = json.loads(inv["request"])
     return {"service": r["service"], "kind": r["kind"], "collection_name": r["collection_name"],
             "role": r["role"], "follow_deletions": bool(r["follow_deletions"]), "create": bool(r["create"]),
-            "requested_at": inv["requested_at"]}
+            "editable": bool(r.get("editable", True)), "requested_at": inv["requested_at"]}
 
 
 def _notify_others(db: Database, line_id: int, user_id: int) -> None:
@@ -951,15 +998,17 @@ def approve_request(line_id: int, invite_id: int, body: ApproveBody, user: dict 
     if body.follow_deletions is not None:
         req.follow_deletions = body.follow_deletions
     member = _resolve_members(db, guest, [req])[0]   # creates the friend's new playlist only now
+    if get_worker().job(line_id):
+        raise HTTPException(409, "The fade is syncing right now. Try again in a moment.")
     if db.val("SELECT 1 FROM line_members WHERE line_id=? AND account_id=? AND kind=? AND collection_id=?",
               (line_id, member["account_id"], member["kind"], member["collection_id"])):
         raise HTTPException(409, "This collection is already in the fade.")
     with db.tx() as c:
         pos = (c.execute("SELECT MAX(position) FROM line_members WHERE line_id=?", (line_id,)).fetchone()[0] or 0) + 1
         c.execute("""INSERT INTO line_members(line_id,account_id,kind,collection_id,collection_name,role,
-                     follow_deletions,position) VALUES(?,?,?,?,?,?,?,?)""",
+                     follow_deletions,position,editable) VALUES(?,?,?,?,?,?,?,?,?)""",
                   (line_id, member["account_id"], member["kind"], member["collection_id"],
-                   member["collection_name"], member["role"], member["follow_deletions"], pos))
+                   member["collection_name"], member["role"], member["follow_deletions"], pos, member["editable"]))
         c.execute("DELETE FROM fade_invites WHERE id=?", (invite_id,))
     fade = db.val("SELECT name FROM lines WHERE id=?", (line_id,))
     alert.safely(alert.social, db, guest, "fade_joined", f"/fades/{line_id}", name=user["display_name"], fade=fade)
@@ -1020,11 +1069,18 @@ def set_member_role(line_id: int, member_id: int, body: MembershipBody, user: di
     if get_worker().job(line_id):
         raise HTTPException(409, "The fade is syncing right now. Wait until it's done.")
     if line["user_id"] == user["id"]:
-        if not db.val("SELECT 1 FROM line_members WHERE id=? AND line_id=?", (member_id, line_id)):
+        m = db.one("SELECT * FROM line_members WHERE id=? AND line_id=?", (member_id, line_id))
+        if not m:
             raise HTTPException(404, "Collection not found.")
     else:
-        _own_member(db, line_id, member_id, user["id"])
-    db.run("UPDATE line_members SET role=?, follow_deletions=? WHERE id=?",
+        m = _own_member(db, line_id, member_id, user["id"])
+    if not m["editable"]:
+        if body.role != "send":
+            raise HTTPException(400, f"“{m['collection_name']}” is read-only and can only send.")
+        if body.follow_deletions:
+            raise HTTPException(400, f"“{m['collection_name']}” is read-only and cannot follow deletions.")
+    db.run("UPDATE line_members SET role=?, follow_deletions=?, "
+           "move_sorted=CASE WHEN editable=0 THEN 0 ELSE move_sorted END WHERE id=?",
            (body.role, int(body.follow_deletions and body.role == "send"), member_id))
     _notify_others(db, line_id, user["id"])
     return get_line(line_id, user, db)

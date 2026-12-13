@@ -178,22 +178,26 @@ class MemberState:
         return self.row["id"]
 
     @property
+    def editable(self) -> bool:
+        return bool(self.row.get("editable", 1))
+
+    @property
     def sends(self) -> bool:
         return self.row["role"] in ("both", "send")
 
     @property
     def receives(self) -> bool:
-        return self.row["role"] in ("both", "receive")
+        return self.editable and self.row["role"] in ("both", "receive")
 
     @property
     def hands_off(self) -> bool:
         """Lets go of songs once they are sorted into the fade's rule collections."""
-        return self.sends and bool(self.row.get("move_sorted"))
+        return self.editable and self.sends and bool(self.row.get("move_sorted"))
 
     @property
     def takes_removals(self) -> bool:
         """Removals elsewhere are applied here: receivers, and senders set to follow deletions."""
-        return self.receives or bool(self.row.get("follow_deletions"))
+        return self.editable and (self.receives or bool(self.row.get("follow_deletions")))
 
     @property
     def service(self) -> str:
@@ -242,6 +246,7 @@ class LineSync:
         self.policy = self.line.get("version_policy") or "closest"
         self._like_times: dict[int, float] | None = None   # see like_times
         self._origins: dict[int, Track | None] = {}         # see _origin
+        self._unmatched: list[dict] = []                    # active unmatched list during _find_all
         # the account being talked to: an auth error belongs to it (a shared fade can hold two
         # accounts of the same service, one per person)
         self.active_account: int | None = None
@@ -404,7 +409,7 @@ class LineSync:
             if old in m.pos:
                 p = m.pos.pop(old)
                 m.pos[new] = min(p, m.pos.get(new, p))
-            for d in (m.current, m.known, m.to_add, m.to_remove, m.vanishing):
+            for d in (m.current, m.known, m.to_add, m.to_remove, m.vanishing, m.add_notes, m.remove_notes):
                 if old in d:
                     v = d.pop(old)
                     d.setdefault(new, v)
@@ -415,10 +420,19 @@ class LineSync:
             if new in m.current:          # merged song is already there
                 m.to_add.pop(new, None)
                 m.pending.discard(new)
-        for s in (self.L, self.new_L, self.held, self.added):
+        for s in (self.L, self.new_L, self.held, self.added, self.unsorted):
             if old in s:
                 s.discard(old)
                 s.add(new)
+        for s in self.moving.values():
+            if old in s:
+                s.discard(old)
+                s.add(new)
+        for u in self._unmatched:
+            if u["song_id"] == old:
+                u["song_id"] = new
+        if old in self._origins:
+            self._origins.setdefault(new, self._origins.pop(old))
         if self._like_times and old in self._like_times:
             at = self._like_times.pop(old)
             self._like_times[new] = min(at, self._like_times.get(new, at))
@@ -760,6 +774,7 @@ class LineSync:
         search Apple Music with Spotify's details). Returns the songs not found, and a result when
         a login failed."""
         unmatched: list[dict] = []
+        self._unmatched = unmatched
         total = sum(len(m.to_add) for m in self.members)
         counted = 0
         deferred: set[tuple[int, int]] = set()    # missed once, waiting for the other services' answers
@@ -835,8 +850,19 @@ class LineSync:
                         continue
                     if m.to_add.get(sid, 1) is not None:
                         continue          # merged into another song, or settled, while it was searched for
-                    self._take(m, sid, desc, match, retry, waited or others_pending(m, sid, desc),
-                               deferred, unmatched)
+                    try:
+                        self._take(m, sid, desc, match, retry, waited or others_pending(m, sid, desc),
+                                   deferred, unmatched)
+                    except RateLimited as e:
+                        self._wait(e)
+                        for o in self.members:
+                            if o.service == m.service:
+                                for k in [k for k, t in o.to_add.items() if t is None and (o.id, k) not in flying]:
+                                    o.to_add.pop(k, None)
+                                    deferred.discard((o.id, k))
+                        m.to_add.pop(sid, None)
+                    except AuthError as e:
+                        failure = (m, e)
         finally:
             lanes.close()
         if failure is not None:
@@ -1097,6 +1123,8 @@ class LineSync:
     def reorderable(row: dict, members: list[dict] | None = None) -> bool:
         """Liked collections, and playlists that only receive (their order is the fade's, not the
         person's own). With `members`: a playlist only in a fade where liked songs send."""
+        if not row.get("editable", True):
+            return False
         if row["kind"] == LIKED:
             return True
         if row["kind"] != PLAYLIST or row["role"] != "receive":
@@ -1116,6 +1144,9 @@ class LineSync:
         their way, so a sync doesn't take them for removed."""
         try:
             self._read()
+        except RateLimited as e:
+            self._wait(e)
+            return self._waiting(RunResult())
         except AuthError as e:
             return RunResult("auth_error", str(e))
         except ApiError as e:
@@ -1149,6 +1180,10 @@ class LineSync:
                 done += 1
                 try:
                     not_removed = set(m.provider.remove(kind, cid, entries))
+                except RateLimited as e:
+                    self._wait(e)
+                    stop = ("waiting", str(e))
+                    break
                 except AuthError as e:
                     stop = ("auth_error", str(e))
                     break
@@ -1160,8 +1195,11 @@ class LineSync:
                 ok, err = self._like_again(m, entries)
                 if not ok:
                     lost.append((m, sid))
-                    stop = ("auth_error", err) if err else ("error", f"Couldn't like a song in {m.label()} "
-                                                                     "again. The next sync adds it again.")
+                    if self.waiting:
+                        stop = ("waiting", str(self.waiting))
+                    else:
+                        stop = ("auth_error", err) if err else ("error", f"Couldn't like a song in {m.label()} "
+                                                                         "again. The next sync adds it again.")
                     break
                 moved += 1
                 done_here.add(sid)
@@ -1169,6 +1207,8 @@ class LineSync:
             if stop:
                 break
         res.summary.update(moved=moved, failed=failed, lost=len(lost))
+        if self.waiting:
+            return self._waiting(res)
         if stop:
             res.status, res.message = stop
         elif failed:
@@ -1191,6 +1231,9 @@ class LineSync:
             try:
                 if not m.provider.add(m.row["kind"], m.row["collection_id"], entries):
                     return True, None
+            except RateLimited as e:
+                self._wait(e)
+                return False, None
             except AuthError as e:
                 return False, str(e)
             except ApiError:
