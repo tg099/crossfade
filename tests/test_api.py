@@ -413,6 +413,12 @@ def test_health_links_the_source_of_this_version(admin, monkeypatch):
     assert admin.get("/api/health").json()["source"] == "https://github.com/tg099/crossfade"  # dev build: the repository
     monkeypatch.setattr(app_module, "config", dataclasses.replace(cfg, version="1.4.2"))
     assert admin.get("/api/health").json()["source"] == "https://github.com/tg099/crossfade/tree/v1.4.2"
+    monkeypatch.setattr(app_module, "config", dataclasses.replace(cfg, version="0.4.0-rc.1"))
+    assert admin.get("/api/health").json()["source"] == "https://github.com/tg099/crossfade/tree/v0.4.0-rc.1"
+    monkeypatch.setattr(app_module, "config", dataclasses.replace(cfg, version="0.3.2-dev.5+abc1234"))
+    assert admin.get("/api/health").json()["source"] == "https://github.com/tg099/crossfade/tree/abc1234"
+    monkeypatch.setattr(app_module, "config", dataclasses.replace(cfg, version="0.4.0-rc.1.dev.2+abc1234"))
+    assert admin.get("/api/health").json()["source"] == "https://github.com/tg099/crossfade/tree/abc1234"
 
 
 def test_spotify_callback_needs_the_session_that_started_it(admin):

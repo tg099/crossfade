@@ -21,7 +21,7 @@ log = logging.getLogger("crossfade.updates")
 RELEASES_API = "https://api.github.com/repos/" + DEFAULT_SOURCE.removeprefix("https://github.com/") + "/releases"
 EVERY = 12 * 3600
 RETRY = 3600
-VERSION = re.compile(r"v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?")
+VERSION = re.compile(r"v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?")
 
 
 def parse(v: str | None) -> tuple | None:

@@ -82,7 +82,9 @@ def health():
 
 
 def source_link() -> str:
-    """The source of exactly this version when it is an official release, else the repository."""
+    """The source of exactly this version: tag for a release, commit for a dev build, else the repository."""
+    if m := re.fullmatch(r"\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?\+([0-9a-f]{7,40})", config.version):
+        return f"{DEFAULT_SOURCE}/tree/{m.group(1)}"
     if re.fullmatch(r"\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?", config.version):
         return f"{DEFAULT_SOURCE}/tree/v{config.version}"
     return DEFAULT_SOURCE

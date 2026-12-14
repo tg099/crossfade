@@ -197,7 +197,7 @@ Each fade remembers which songs it knows and where it last saw them.
   Make one by hand, download it, or restore one (also from a downloaded file, e.g. when moving to a new server).
   Before a restore the current state is backed up too. The secret key is never part of a backup: keep it separately.
 - **Update hint** (admins only): twice a day Crossfade looks at the GitHub releases and shows a new version on the
-  home page and under **Account**. Development builds never look; `CROSSFADE_UPDATE_CHECK=false` turns it off.
+  home page and under **Account**. Unversioned development builds (`dev`) never look; `CROSSFADE_UPDATE_CHECK=false` turns it off.
 - **First steps:** new users get a checklist on the home page (connect services, first fade, first sync,
   notifications) until everything is set up or they hide it.
 - **Setting things up for someone** (admins only, **Account → Users** → a person → **Sign in as this person**): an
@@ -258,11 +258,13 @@ accounts.
 
 The release tag is the only place the version lives; there is nothing to bump in the code.
 
-1. GitHub → *Releases* → *Draft a new release* → new tag `vX.Y.Z` on `main` → *Generate release notes*
-   (grouped by PR labels: `breaking`, `enhancement`, `bug`, `security`, `dependencies`) → *Publish*.
-2. The *Release image* workflow runs the tests, builds the image, starts it once as a smoke test, scans it
-   for critical vulnerabilities and only then pushes `X.Y.Z`, `X.Y`, `latest` and `testing` for amd64 and arm64
-   (pre-releases, tag `vX.Y.Z-rc.N` + *Set as a pre-release*, only get `X.Y.Z-…` and `testing`), with SBOM and signed build provenance.
+- **Every push to `main`:** the *Release image* workflow runs the tests alongside building, smoke-testing and
+  scanning the image for critical vulnerabilities, then tags the multi-arch build (amd64 and arm64) as `testing`
+  with SBOM and signed build provenance (reporting the next version plus commit, e.g. `0.3.2-dev.5+abc1234`).
+- **Publishing a release:** GitHub → *Releases* → *Draft a new release* → new tag `vX.Y.Z` on `main` →
+  *Generate release notes* (grouped by PR labels: `breaking`, `enhancement`, `bug`, `security`, `dependencies`) →
+  *Publish*. Once tests and image checks pass, it tags `X.Y.Z`, `X.Y`, `latest` and `testing` (pre-releases, tag
+  `vX.Y.Z-rc.N` + *Set as a pre-release*, only get `X.Y.Z-…` and `testing`).
 
 Verify an image: `gh attestation verify oci://ghcr.io/tg099/crossfade:X.Y.Z -R tg099/crossfade`.
 

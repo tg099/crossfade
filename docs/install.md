@@ -142,7 +142,7 @@ Which tag to use:
 | `latest` | every release (recommended) |
 | `X.Y` (e.g. `0.2`) | bug fixes for that version only |
 | `X.Y.Z` | exactly that version, never changes |
-| `testing` | newest release including pre-releases |
+| `testing` | newest build: every push to `main`, pre-releases and releases |
 
 New releases and what changed: [GitHub releases](https://github.com/tg099/crossfade/releases).
 

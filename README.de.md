@@ -202,7 +202,7 @@ Jeder Fade merkt sich, welche Songs er kennt und wo er sie zuletzt gesehen hat.
   z. B. beim Umzug auf einen neuen Server). Vor dem Wiederherstellen wird der jetzige Stand noch gesichert. Der
   geheime Schlüssel steckt nie in einem Backup: Bewahre ihn getrennt auf.
 - **Update-Hinweis** (nur Admins): Zweimal am Tag schaut Crossfade bei den GitHub-Releases nach und zeigt eine neue
-  Version auf der Übersicht und unter **Konto**. Entwicklungsversionen schauen nie nach;
+  Version auf der Übersicht und unter **Konto**. Unversionierte Entwicklungsversionen (`dev`) schauen nie nach;
   `CROSSFADE_UPDATE_CHECK=false` schaltet es ab.
 - **Erste Schritte:** Neue Nutzer bekommen auf der Übersicht eine Checkliste (Dienste verbinden, erster Fade, erster
   Sync, Benachrichtigungen), bis alles eingerichtet ist oder sie sie ausblenden.
@@ -264,11 +264,13 @@ nie echte Konten.
 
 Die Version steht nur im Release-Tag; im Code gibt es nichts hochzuzählen.
 
-1. GitHub → *Releases* → *Draft a new release* → neuer Tag `vX.Y.Z` auf `main` → *Generate release notes*
-   (gruppiert nach PR-Labels: `breaking`, `enhancement`, `bug`, `security`, `dependencies`) → *Publish*.
-2. Der Workflow *Release image* führt die Tests aus, baut das Image, startet es einmal als Smoke-Test, prüft es
-   auf kritische Sicherheitslücken und pusht erst dann `X.Y.Z`, `X.Y`, `latest` und `testing` für amd64 und arm64
-   (Vorabversionen, Tag `vX.Y.Z-rc.N` + *Set as a pre-release*, bekommen nur `X.Y.Z-…` und `testing`), mit SBOM und signierter Build-Provenienz.
+- **Bei jedem Push auf `main`:** Der Workflow *Release image* führt parallel zu Build, Smoke-Test und Prüfung
+  auf kritische Sicherheitslücken die Tests aus und taggt das Multi-Arch-Image (amd64 und arm64) anschließend mit
+  SBOM und signierter Build-Provenienz als `testing` (mit nächster Version samt Commit, z. B. `0.3.2-dev.5+abc1234`).
+- **Release veröffentlichen:** GitHub → *Releases* → *Draft a new release* → neuer Tag `vX.Y.Z` auf `main` →
+  *Generate release notes* (gruppiert nach PR-Labels: `breaking`, `enhancement`, `bug`, `security`, `dependencies`) →
+  *Publish*. Sobald Tests und Image-Prüfungen bestanden sind, setzt er `X.Y.Z`, `X.Y`, `latest` und `testing`
+  (Vorabversionen, Tag `vX.Y.Z-rc.N` + *Set as a pre-release*, bekommen nur `X.Y.Z-…` und `testing`).
 
 Image prüfen: `gh attestation verify oci://ghcr.io/tg099/crossfade:X.Y.Z -R tg099/crossfade`.
 

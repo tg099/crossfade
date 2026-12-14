@@ -1,12 +1,12 @@
 # Crossfade on Unraid
 
-Flow: **GitHub release → GitHub Actions builds the image → Unraid pulls it → updates run automatically at night.**
+Flow: **GitHub release (or push to `main` for `:testing`) → GitHub Actions builds the image → Unraid pulls it → updates run automatically at night.**
 
 ```
 GitHub release v0.2.0 published
         │
         ▼
-GitHub Actions: tests ─► image ghcr.io/tg099/crossfade:0.2.0, :0.2 and :latest
+GitHub Actions: tests & image checks ─► ghcr.io/tg099/crossfade:0.2.0, :0.2, :latest, :testing
         │
         ▼
 Unraid (CA Auto Update, 04:00): new :latest? ─► restart container
@@ -71,8 +71,8 @@ Syncs that are running at that moment are aborted and cleanly retried at the nex
 (only gets bug-fix releases 0.2.x), or leave Auto Update off for Crossfade and click "Update" in the Docker tab
 when you want.
 
-**Want to test new versions early?** Use `:testing` instead of `:latest`. It always points to the newest
-release, including pre-releases (`X.Y.Z-rc.N`), and catches up with `:latest` on every stable release.
+**Want to test new versions early?** Use `:testing` instead of `:latest`. It updates automatically on every
+push to `main` as well as on pre-releases (`X.Y.Z-rc.N`) and stable releases, so it never lags behind `:latest`.
 
 ## 4. Backups and rolling back
 

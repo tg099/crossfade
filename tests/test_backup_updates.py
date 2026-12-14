@@ -84,13 +84,44 @@ def test_first_steps_can_be_put_away():
 
 # ---------------------------------------------------------------------- update check
 def test_versions_sort_like_releases():
-    order = ["1.3.9", "1.4.0-RC.1", "1.4.0-RC.2", "1.4.0-RC.10", "1.4.0", "1.4.1", "2.0.0"]
+    order = ["0.3.1", "0.3.2-dev.5+abc1234", "0.3.2-rc.1", "0.3.2", "0.4.0-rc.1", "0.4.0-rc.1.dev.2+abc1234",
+             "0.4.0-rc.2", "0.4.0", "1.3.9", "1.4.0-RC.1", "1.4.0-RC.2", "1.4.0-RC.10", "1.4.0", "1.4.1", "2.0.0"]
     assert sorted(order, key=updates.parse) == order
     assert updates.parse("dev") is None and updates.parse("v1.2.3") == updates.parse("1.2.3")
+    assert updates.parse("0.3.2-dev.5+abc1234") == updates.parse("0.3.2-dev.5+def5678")
     rel = [{"tag_name": "v1.5.0-RC.1", "prerelease": True}, {"tag_name": "v1.4.2"}, {"tag_name": "v1.4.10"},
            {"tag_name": "v9.0.0", "draft": True}]
     assert updates.newest(rel, "1.4.0")["tag_name"] == "v1.4.10"
     assert updates.newest(rel, "1.4.0-RC.1")["tag_name"] == "v1.5.0-RC.1"
+    dev_rel = [{"tag_name": "v0.3.2-rc.1", "prerelease": True}, {"tag_name": "v0.3.1"}]
+    assert updates.newest(dev_rel, "0.3.2-dev.5+abc1234")["tag_name"] == "v0.3.2-rc.1"
+    rc_rel = [{"tag_name": "v0.4.0-rc.2", "prerelease": True}, {"tag_name": "v0.4.0-rc.1", "prerelease": True}]
+    assert updates.newest(rc_rel, "0.4.0-rc.1.dev.2+abc1234")["tag_name"] == "v0.4.0-rc.2"
+
+
+def test_dev_push_versions_keep_update_checks_enabled():
+    db = get_db()
+    try:
+        object.__setattr__(config, "version", "0.3.2-dev.5+abc1234")
+        assert updates.enabled() is True
+        db.set_setting("update_check", {"latest": "0.3.1"})
+        assert updates.state(db)["available"] is False
+        db.set_setting("update_check", {"latest": "0.3.2-rc.1"})
+        assert updates.state(db)["available"] is True
+        db.set_setting("update_check", {"latest": "0.3.2"})
+        assert updates.state(db)["available"] is True
+
+        object.__setattr__(config, "version", "0.4.0-rc.1.dev.2+abc1234")
+        assert updates.enabled() is True
+        db.set_setting("update_check", {"latest": "0.4.0-rc.1"})
+        assert updates.state(db)["available"] is False
+        db.set_setting("update_check", {"latest": "0.4.0-rc.2"})
+        assert updates.state(db)["available"] is True
+        db.set_setting("update_check", {"latest": "0.4.0"})
+        assert updates.state(db)["available"] is True
+    finally:
+        object.__setattr__(config, "version", "dev")
+        db.set_setting("update_check", None)
 
 
 def test_admins_hear_about_a_new_release_once(sent):  # noqa: F811

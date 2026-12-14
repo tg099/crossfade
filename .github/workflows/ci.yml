@@ -1,9 +1,7 @@
 name: CI
 
-# Tests only. The Docker image is built by release.yml when a GitHub release is published.
+# Tests only. Pushes to main run them through release.yml, which builds the image afterwards.
 on:
-  push:
-    branches: [main]
   pull_request:
   workflow_call:
 
