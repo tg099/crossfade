@@ -698,7 +698,8 @@ def resolve_issue(line_id: int, issue_id: int, body: ResolveBody, user: dict = D
     if failed:
         raise HTTPException(502, f"{SERVICE_NAMES[row['service']]} refused to add it.")
     # the choice counts everywhere: other fades (friends' too) waiting for the song there take it
-    dropped = Identity(db).pin(row["song_id"], t, user["id"])
+    ident = Identity(db)
+    dropped = ident.pin(row["song_id"], t, user["id"])
     with db.tx() as c:
         c.execute("INSERT OR REPLACE INTO member_items(member_id,song_id,ref_id,confirmed,excluded,misses) "
                   "VALUES(?,?,?,0,0,0)", (row["member_id"], row["song_id"], t.id))
@@ -706,7 +707,10 @@ def resolve_issue(line_id: int, issue_id: int, body: ResolveBody, user: dict = D
         c.execute("INSERT INTO changes(run_id,line_id,member_id,song_id,action,label,ok,message,ts) "
                   "VALUES(NULL,?,?,?,'add',?,1,'matched by hand',?)",
                   (line_id, row["member_id"], row["song_id"], t.label(), time.time()))
-    return {"ok": True, "track": t.to_dict(), "merged": dropped}
+    others = ident.last_cleared_users - {user["id"]}
+    if others:
+        notify(others, "fades")
+    return {"ok": True, "track": t.to_dict(), "merged": dropped, "cleared": max(1, ident.last_cleared_count)}
 
 
 @router.post("/{line_id}/issues/{issue_id}/ignore")
@@ -735,29 +739,49 @@ def restore_issue(line_id: int, issue_id: int, user: dict = Depends(current_user
 def research_issue(line_id: int, issue_id: int, user: dict = Depends(current_user), db: Database = Depends(db_dep)):
     row = _issue(db, line_id, issue_id, user["id"])
     acc = db.one("SELECT * FROM accounts WHERE id=?", (row["account_id"],))
+    ident = Identity(db)
+    origin = ident.describe(row["song_id"], away_from=row["service"])
+    is_pinned = (ident.pinned(row["song_id"], row["service"]) is not None
+                 or ident._global_pin_for(row["song_id"], row["service"], origin) is not None)
     try:
-        match = Identity(db).find(row["song_id"], row["service"], build_provider(db, acc), use_cache=False)
+        match = ident.find(row["song_id"], row["service"], build_provider(db, acc),
+                           use_cache=False, source=origin, raise_on_error=True)
     except AuthError as e:
         raise HTTPException(400, str(e)) from e
     except ApiError as e:
         raise HTTPException(502, str(e)) from e
-    data = json.loads(row["data"] or "{}")
-    data["candidates"] = match.candidates
-    db.run("UPDATE issues SET data=? WHERE id=?", (json.dumps(data), issue_id))
-    return {"candidates": match.candidates, "confident": match.accepted("exact")}
+    reason = None
+    if match.track and match.score >= matcher.ACCEPT and not match.exact:
+        reason = ("Only found under a different artist name" if matcher.RENAMED in match.notes else
+                  "Only found in a different version: " + ", ".join(match.notes or ["different"]))
+    siblings = db.all("""SELECT i.id, i.data FROM issues i
+                         JOIN line_members m ON m.id=i.member_id JOIN accounts a ON a.id=m.account_id
+                         WHERE i.id=? OR (i.kind='unmatched' AND i.song_id=? AND a.service=?)""",
+                      (issue_id, row["song_id"], row["service"]))
+    with db.tx() as c:
+        for s in siblings:
+            data = json.loads(s["data"] or "{}")
+            data["candidates"] = match.candidates
+            data["reason"] = reason
+            c.execute("UPDATE issues SET data=? WHERE id=?", (json.dumps(data), s["id"]))
+    return {"candidates": match.candidates, "confident": match.accepted("exact"),
+            "reason": reason, "pinned": is_pinned}
 
 
 # ---------------------------------------------------------------------- versions
 def _song_detail(db: Database, line_id: int, song_id: int) -> dict:
     """Which version sits at each stop, compared with the version the song came in as."""
     ident = Identity(db)
+    manual = {r["service"]: r["ref_id"] for r in db.all("SELECT service, ref_id FROM manual_matches WHERE song_id=?",
+                                                         (song_id,))}
     origin = ident.describe(song_id)
+    if origin.service in manual:
+        origin = ident.describe(song_id, away_from=origin.service)
     members = _members(db, line_id)
     items = {r["member_id"]: r for r in db.all(
         "SELECT * FROM member_items WHERE song_id=? AND member_id IN (SELECT id FROM line_members WHERE line_id=?)",
         (song_id, line_id))}
-    manual = {r["service"]: r["ref_id"] for r in db.all("SELECT service, ref_id FROM manual_matches WHERE song_id=?",
-                                                         (song_id,))}
+    origin_pinned = manual.get(origin.service) == origin.id
     stops = []
     for m in members:
         it = items.get(m["id"])
@@ -773,8 +797,8 @@ def _song_detail(db: Database, line_id: int, song_id: int) -> dict:
         if ref:
             a = matcher.assess(origin, ref) if ref.id != origin.id else None
             info["version"] = matcher.version(ref).label()
-            info["exact"] = True if a is None else a.exact
-            info["notes"] = [] if a is None else a.notes
+            info["exact"] = True if (a is None or origin_pinned) else a.exact
+            info["notes"] = [] if (a is None or origin_pinned) else a.notes
         stops.append(info)
     return {"song_id": song_id, "origin": origin.to_dict(), "origin_version": matcher.version(origin).label(),
             "stops": stops}
@@ -806,13 +830,19 @@ def version_audit(line_id: int, user: dict = Depends(current_user), db: Database
     manual = {(r["song_id"], r["service"], r["ref_id"]) for r in db.all(
         "SELECT song_id, service, ref_id FROM manual_matches WHERE song_id IN "
         "(SELECT song_id FROM line_items WHERE line_id=?)", (line_id,))}
+    manual_services = {(sid, svc) for sid, svc, _ in manual}
     origins: dict[int, Track] = {}
     out: dict[int, dict] = {}
     for r in rows:
         sid = r["song_id"]
-        if (sid, r["service"], r["ref_id"]) in manual:
+        origin = origins.get(sid)
+        if origin is None:
+            origin = ident.describe(sid)
+            if (sid, origin.service) in manual_services:
+                origin = ident.describe(sid, away_from=origin.service)
+            origins[sid] = origin
+        if (sid, r["service"], r["ref_id"]) in manual or (sid, origin.service, origin.id) in manual:
             continue
-        origin = origins.get(sid) or origins.setdefault(sid, ident.describe(sid))
         ref = Identity._track(r)
         if ref.service == origin.service and ref.id == origin.id:
             continue
@@ -850,7 +880,10 @@ def version_candidates(line_id: int, song_id: int, body: MemberRef, user: dict =
 def versions_on(prov, origin: Track) -> list[dict]:
     """Versions of `origin` on the provider's service to choose from, searched fresh, best first."""
     seen: dict[str, Track] = {}
-    for q in dict.fromkeys([f"{matcher.norm_title(origin.title)} {origin.artist.split(',')[0]}",
+    r = matcher.readings(origin)[0]
+    for q in dict.fromkeys([f"{matcher.norm_title(r.title)} {r.artist.split(',')[0]}",
+                            f"{r.title} {r.artist}",
+                            f"{matcher.norm_title(origin.title)} {origin.artist.split(',')[0]}",
                             f"{origin.title} {origin.artist}"]):
         for t in prov.search(q, limit=10):
             seen.setdefault(t.id, t)
@@ -858,7 +891,8 @@ def versions_on(prov, origin: Track) -> list[dict]:
         for t in prov.by_isrc(origin.isrc):
             seen.setdefault(t.id, t)
     scored = sorted(((t, matcher.assess(origin, t)) for t in seen.values()), key=lambda x: x[1].rank_key, reverse=True)
-    return [dict(t.to_dict(), score=a.score, exact=a.exact, notes=a.notes, version=matcher.version(t).label())
+    return [dict(t.to_dict(), score=a.score, exact=a.exact, notes=a.notes, fits=a.fits,
+                 version=matcher.version(t).label())
             for t, a in scored[:8] if a.score >= matcher.SUGGEST]
 
 
@@ -899,7 +933,8 @@ def replace_version(line_id: int, song_id: int, body: ReplaceBody, user: dict = 
         raise HTTPException(502, str(e)) from e
     # The old version stays known (other collections may contain it); the chosen one counts as
     # matched by hand and wins from now on, in every fade.
-    Identity(db).pin(song_id, new, user["id"])
+    ident = Identity(db)
+    ident.pin(song_id, new, user["id"])
     with db.tx() as c:
         c.execute("INSERT OR REPLACE INTO member_items(member_id,song_id,ref_id,confirmed,excluded,misses) "
                   "VALUES(?,?,?,0,0,0)", (m["id"], song_id, new.id))
@@ -911,6 +946,9 @@ def replace_version(line_id: int, song_id: int, body: ReplaceBody, user: dict = 
                       "VALUES(NULL,?,?,?,'remove',?,?,?,?,'wrong version replaced')",
                       (line_id, m["id"], song_id, old.label(), int(removed_old),
                        None if removed_old else "couldn't remove the old version", time.time()))
+    others = ident.last_cleared_users - {user["id"]}
+    if others:
+        notify(others, "fades")
     return _song_detail(db, line_id, song_id)
 
 

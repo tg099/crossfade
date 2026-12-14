@@ -96,6 +96,8 @@ class UI {
 	songOpen = $state(false);
 	/** bumped when a version was swapped, so open song lists reload */
 	songChanged = $state(0);
+	/** bumped when open issues or global manual matches change, so open fade views reload issues */
+	issuesChanged = $state(0);
 	ctx = $state<Ctx | null>(null);
 	/** one app-wide confirmation for destructive actions */
 	ask = $state<{ title: string; message?: string; label: string; run: () => void } | null>(null);

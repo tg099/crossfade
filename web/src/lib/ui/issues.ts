@@ -8,12 +8,20 @@ import { ui } from './ui.svelte.ts';
 
 export const loadIssues = (fadeId: number) => api<Issue[]>(`/api/lines/${fadeId}/issues`);
 
+export interface ResearchResult {
+	candidates: TrackInfo[];
+	confident: boolean;
+	reason: string | null;
+	pinned: boolean;
+}
+
 /** target: a candidate id or a link / id pasted by the user */
 export async function resolveIssue(fadeId: number, issue: Issue, target: string): Promise<boolean> {
 	try {
-		const r = await post<{ track: TrackInfo }>(`/api/lines/${fadeId}/issues/${issue.id}/resolve`, { target });
+		const r = await post<{ track: TrackInfo; cleared?: number }>(`/api/lines/${fadeId}/issues/${issue.id}/resolve`, { target });
 		ui.say(t('issue.matched', { title: r.track.title || issue.data.track.title }));
-		app.reloadLine(fadeId);
+		app.loadLines().catch(() => {});
+		ui.issuesChanged++;
 		return true;
 	} catch (e) {
 		ui.fail(e);
@@ -26,6 +34,7 @@ export async function ignoreIssue(fadeId: number, issue: Issue, quiet = false): 
 		await post(`/api/lines/${fadeId}/issues/${issue.id}/ignore`);
 		if (!quiet) ui.say(t('issue.ignored', { title: issue.data.track.title }), 'x', 'info');
 		app.reloadLine(fadeId);
+		ui.issuesChanged++;
 		return true;
 	} catch (e) {
 		ui.fail(e);
@@ -40,6 +49,7 @@ export async function unignore(fadeId: number, issue: Issue): Promise<boolean> {
 		const ig = all.find((i) => i.kind === 'ignored' && i.song_id === issue.song_id && i.member_id === issue.member_id);
 		if (ig) await post(`/api/lines/${fadeId}/issues/${ig.id}/restore`);
 		app.reloadLine(fadeId);
+		ui.issuesChanged++;
 		return true;
 	} catch (e) {
 		ui.fail(e);
@@ -52,6 +62,7 @@ export async function restoreIssue(fadeId: number, issue: Issue): Promise<boolea
 		await post(`/api/lines/${fadeId}/issues/${issue.id}/restore`);
 		ui.say(t('issue.restored', { title: issue.data.track?.title ?? '' }), 'undo', 'info');
 		app.reloadLine(fadeId);
+		ui.issuesChanged++;
 		return true;
 	} catch (e) {
 		ui.fail(e);
@@ -59,11 +70,17 @@ export async function restoreIssue(fadeId: number, issue: Issue): Promise<boolea
 	}
 }
 
-export async function researchIssue(fadeId: number, issue: Issue): Promise<TrackInfo[] | null> {
+export async function researchIssue(fadeId: number, issue: Issue): Promise<ResearchResult | null> {
 	try {
-		const r = await post<{ candidates: TrackInfo[] }>(`/api/lines/${fadeId}/issues/${issue.id}/search`);
-		if (!r.candidates.length) ui.say(t('issue.stillNothing'), 'search', 'info');
-		return r.candidates;
+		const r = await post<ResearchResult>(`/api/lines/${fadeId}/issues/${issue.id}/search`);
+		if (r.pinned) {
+			ui.say(t('issue.alreadyMatched', { title: issue.data.track.title }), 'check', 'good');
+		} else if (!r.candidates.length) {
+			ui.say(t('issue.stillNothing'), 'search', 'info');
+		} else {
+			ui.say(t('issue.refreshed', { n: r.candidates.length }), 'search', 'info');
+		}
+		return r;
 	} catch (e) {
 		ui.fail(e);
 		return null;

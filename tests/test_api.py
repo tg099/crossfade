@@ -643,13 +643,18 @@ def test_matches_by_hand_are_listed_changed_and_taken_back(admin, monkeypatch):
     # the fade's collection holds the live version (it was added there), so it stays the song there
     assert {t.id for t in ident.refs(sid, "apple")} == {"m_orig", "m_live"}
 
-    # someone else's choice isn't listed and can't be changed
+    # someone else's choice is also global: listed for everyone and editable/removable
     other = db.run("INSERT INTO users(username,display_name,password_hash,created_at) VALUES('matcher','M','x',0)")
     sid2 = ident.song_for(Track("ytm", "m_y2", "Hello", "Adele"))
     ident.pin(sid2, Track("apple", "m_hello", "Hello", "Adele"), other)
-    assert [m["song_id"] for m in admin.get("/api/matches").json()] == [sid]
-    assert admin.delete(f"/api/matches/{sid2}/apple", headers=H).status_code == 404
-    assert admin.put(f"/api/matches/{sid2}/apple", json={"target": "x"}, headers=H).status_code == 404
+    listed = admin.get("/api/matches").json()
+    assert {m["song_id"] for m in listed} == {sid, sid2}
+    by_sid = {m["song_id"]: m for m in listed}
+    assert by_sid[sid]["mine"] is True and by_sid[sid2]["mine"] is False and by_sid[sid2]["by"] == "M"
+    assert by_sid[sid2]["can_edit"] is True
+    assert admin.put(f"/api/matches/{sid2}/apple", json={"target": "m_hello_2"}, headers=H).status_code == 200
+    assert admin.delete(f"/api/matches/{sid2}/apple", headers=H).status_code == 200
+    assert ident.pinned(sid2, "apple") is None
 
     # taken back: the fade searches again next time
     assert admin.delete(f"/api/matches/{sid}/apple", headers=H).status_code == 200

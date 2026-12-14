@@ -478,6 +478,26 @@ MIGRATIONS: list[str] = [
     """
     ALTER TABLE line_members ADD COLUMN editable INTEGER NOT NULL DEFAULT 1;
     """,
+    # 28: global song assignments: drop orphaned pins, stale search_cache rows and open unmatched
+    #     issues already covered by a global manual assignment across any user or fade
+    """
+    DELETE FROM manual_matches WHERE NOT EXISTS (
+        SELECT 1 FROM song_refs r
+        WHERE r.service = manual_matches.service
+          AND r.ref_id = manual_matches.ref_id
+          AND r.song_id = manual_matches.song_id
+    );
+    DELETE FROM issues WHERE kind='unmatched' AND EXISTS (
+        SELECT 1 FROM line_members m
+        JOIN accounts a ON a.id = m.account_id
+        JOIN manual_matches p ON p.song_id = issues.song_id AND p.service = a.service
+        WHERE m.id = issues.member_id
+    );
+    DELETE FROM search_cache WHERE EXISTS (
+        SELECT 1 FROM manual_matches p
+        WHERE p.song_id = search_cache.song_id AND p.service = search_cache.service
+    );
+    """,
 ]
 
 

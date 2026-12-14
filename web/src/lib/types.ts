@@ -347,7 +347,7 @@ export interface VersionStop {
 	editable?: boolean;
 }
 
-/** a song matched by hand on one service; counts in every fade, friends' too */
+/** a song matched by hand on one service; shared globally across all users and fades */
 export interface ManualMatch {
 	song_id: number;
 	service: Service;
@@ -358,6 +358,9 @@ export interface ManualMatch {
 	exact: boolean;
 	notes: string[];
 	fades: number;
+	mine: boolean;
+	by: string | null;
+	can_edit: boolean;
 }
 
 export interface SongDetail {

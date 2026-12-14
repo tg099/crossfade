@@ -241,6 +241,7 @@ class AppState {
 				this.loadActivity();
 				this.loadAssistant();
 				this.assistantTick++;
+				ui.issuesChanged++;
 			}
 			opened = true;
 		};
@@ -263,7 +264,10 @@ class AppState {
 			if (ev.type === 'social') {
 				this.loadFriends();
 				this.loadBoard();
-				if (ev.what === 'fades') this.loadLines().catch(() => {});
+				if (ev.what === 'fades') {
+					this.loadLines().catch(() => {});
+					ui.issuesChanged++;
+				}
 				return;
 			}
 			if (ev.type !== 'job') return;

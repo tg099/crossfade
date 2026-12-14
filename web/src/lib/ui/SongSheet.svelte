@@ -24,27 +24,39 @@
 	let candidates = $state<TrackInfo[] | null>(null);
 	let link = $state('');
 	let busy = $state(false);
+	let pickSeq = 0;
 
 	$effect(() => {
 		const s = ui.song;
 		if (!ui.songOpen || !s) return;
+		pickSeq++;
 		detail = null;
 		picking = null;
+		candidates = null;
 		api<SongDetail>(`/api/lines/${s.fadeId}/songs/${s.songId}`)
-			.then((d) => (detail = d))
+			.then((d) => {
+				if (ui.song?.fadeId === s.fadeId && ui.song?.songId === s.songId) detail = d;
+			})
 			.catch(ui.fail);
 	});
 
 	async function pick(stop: VersionStop) {
-		if (!ui.song) return;
+		const s = ui.song;
+		if (!s) return;
+		const seq = ++pickSeq;
 		picking = stop.member_id;
 		candidates = null;
 		link = '';
 		try {
-			candidates = await post<TrackInfo[]>(`/api/lines/${ui.song.fadeId}/songs/${ui.song.songId}/candidates`, { member_id: stop.member_id });
+			const found = await post<TrackInfo[]>(`/api/lines/${s.fadeId}/songs/${s.songId}/candidates`, { member_id: stop.member_id });
+			if (seq === pickSeq && ui.song?.fadeId === s.fadeId && ui.song?.songId === s.songId && picking === stop.member_id) {
+				candidates = found;
+			}
 		} catch (e) {
 			ui.fail(e);
-			candidates = [];
+			if (seq === pickSeq && ui.song?.fadeId === s.fadeId && ui.song?.songId === s.songId && picking === stop.member_id) {
+				candidates = [];
+			}
 		}
 	}
 
@@ -56,6 +68,8 @@
 			ui.say(t('song.swapped', { name: stop.collection_name }));
 			picking = null;
 			ui.songChanged++;
+			ui.issuesChanged++;
+			app.loadLines().catch(() => {});
 		} catch (e) {
 			ui.fail(e);
 		} finally {
@@ -133,7 +147,10 @@
 										<button class="gbtn glass lq take" disabled={busy || !link.trim()}>{t('song.take')}</button>
 									</form>
 								</div>
-								<button class="text-btn cancel" onclick={() => (picking = null)}>{t('common.cancel')}</button>
+								<div class="choose-foot">
+									<button class="text-btn" onclick={() => pick(s)} disabled={busy}>{t('issue.searchAgain')}</button>
+									<button class="text-btn" onclick={() => ((pickSeq++), (picking = null))}>{t('common.cancel')}</button>
+								</div>
 							{/if}
 						</div>
 					{/if}
@@ -198,7 +215,11 @@
 		font: inherit;
 		min-width: 0;
 	}
-	.cancel {
+	.choose-foot {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 12px;
 		margin: 4px 8px 0;
 	}
 	.wait {

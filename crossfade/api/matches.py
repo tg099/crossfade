@@ -1,8 +1,7 @@
-"""Songs matched by hand: look at the choices you made, pick another version, or take one back.
+"""Songs matched by hand: global assignments shared across all users and all fades.
 
-A choice counts for everyone (every fade, friends' too, and library adds), see Identity.pin. Each
-person sees and manages the choices they made themselves; whoever chooses last for a song and service
-owns that choice.
+A choice counts for everyone (every fade, friends' too, and library adds), see Identity.pin. Any
+user can view, adjust, or remove global assignments so each song only needs to be assigned once.
 """
 from __future__ import annotations
 
@@ -14,29 +13,38 @@ from ..db import Database
 from ..identity import Identity
 from ..models import SERVICE_NAMES, ApiError, AuthError, Track
 from ..providers import build_provider
-from ..sharing import VISIBLE
+from ..sharing import VISIBLE, are_friends, notify
 from .deps import current_user, db_dep
 from .lines import versions_on
 
 router = APIRouter(prefix="/api/matches", tags=["matches"])
 
-_PINS = """SELECT p.song_id, p.created_at, r.* FROM manual_matches p JOIN song_refs r
-           ON r.service=p.service AND r.ref_id=p.ref_id AND r.song_id=p.song_id"""
+_PINS = """SELECT p.song_id, p.user_id AS pin_user_id, p.created_at, u.display_name AS pin_user_name, r.*
+           FROM manual_matches p
+           JOIN song_refs r ON r.service=p.service AND r.ref_id=p.ref_id AND r.song_id=p.song_id
+           LEFT JOIN users u ON u.id=p.user_id"""
 
 
-def _entry(db: Database, ident: Identity, row: dict, user_id: int) -> dict:
+def _entry(db: Database, ident: Identity, row: dict, user: dict) -> dict:
+    user_id = user["id"]
     t = Identity._track(row)
     origin = ident.describe(row["song_id"], away_from=t.service)
     a = matcher.assess(origin, t) if origin.id != t.id else None
     fades = db.val(f"SELECT COUNT(*) FROM line_items li JOIN lines l ON l.id=li.line_id WHERE li.song_id=? AND {VISIBLE}",
                    (row["song_id"], user_id, user_id))
+    pin_uid = row.get("pin_user_id")
+    mine = pin_uid == user_id
+    by = (row.get("pin_user_name")
+          if pin_uid and (mine or user.get("is_admin") or are_friends(db, user_id, pin_uid))
+          else None)
     return {"song_id": row["song_id"], "service": t.service, "created_at": row["created_at"],
             "track": t.to_dict(), "version": matcher.version(t).label(), "origin": origin.to_dict(),
-            "exact": a is None or a.exact, "notes": [] if a is None else a.notes, "fades": fades}
+            "exact": a is None or a.exact, "notes": [] if a is None else a.notes, "fades": fades,
+            "mine": mine, "by": by, "can_edit": True}
 
 
-def _own_pin(db: Database, song_id: int, service: str, user_id: int) -> dict:
-    row = db.one(f"{_PINS} WHERE p.song_id=? AND p.service=? AND p.user_id=?", (song_id, service, user_id))
+def _pin(db: Database, song_id: int, service: str) -> dict:
+    row = db.one(f"{_PINS} WHERE p.song_id=? AND p.service=?", (song_id, service))
     if not row:
         raise HTTPException(404, "Match not found.")
     return row
@@ -52,13 +60,13 @@ def _provider(db: Database, service: str, user_id: int):
 @router.get("")
 def list_matches(user: dict = Depends(current_user), db: Database = Depends(db_dep)):
     ident = Identity(db)
-    rows = db.all(f"{_PINS} WHERE p.user_id=? ORDER BY p.created_at DESC", (user["id"],))
-    return [_entry(db, ident, r, user["id"]) for r in rows]
+    rows = db.all(f"{_PINS} ORDER BY p.created_at DESC")
+    return [_entry(db, ident, r, user) for r in rows]
 
 
 @router.post("/{song_id}/{service}/candidates")
 def candidates(song_id: int, service: str, user: dict = Depends(current_user), db: Database = Depends(db_dep)):
-    row = _own_pin(db, song_id, service, user["id"])
+    row = _pin(db, song_id, service)
     origin = Identity(db).describe(song_id, away_from=service)
     try:
         found = versions_on(_provider(db, service, user["id"]), origin)
@@ -76,7 +84,7 @@ class MatchBody(BaseModel):
 @router.put("/{song_id}/{service}")
 def change(song_id: int, service: str, body: MatchBody, user: dict = Depends(current_user),
            db: Database = Depends(db_dep)):
-    _own_pin(db, song_id, service, user["id"])
+    _pin(db, song_id, service)
     try:
         prov = _provider(db, service, user["id"])
         tid = prov.parse_link(body.target.strip())
@@ -89,11 +97,14 @@ def change(song_id: int, service: str, body: MatchBody, user: dict = Depends(cur
         raise HTTPException(502, str(e)) from e
     ident = Identity(db)
     ident.pin(song_id, t, user["id"])
-    return _entry(db, ident, _own_pin(db, song_id, service, user["id"]), user["id"])
+    others = ident.last_cleared_users - {user["id"]}
+    if others:
+        notify(others, "fades")
+    return _entry(db, ident, _pin(db, song_id, service), user)
 
 
 @router.delete("/{song_id}/{service}")
 def remove(song_id: int, service: str, user: dict = Depends(current_user), db: Database = Depends(db_dep)):
-    _own_pin(db, song_id, service, user["id"])
+    _pin(db, song_id, service)
     Identity(db).unpin(song_id, service)
     return {"ok": True}

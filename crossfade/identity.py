@@ -19,6 +19,8 @@ MATCHER_CHANGED_AT = 1794408701
 class Identity:
     def __init__(self, db: Database):
         self.db = db
+        self.last_cleared_count: int = 0
+        self.last_cleared_users: set[int] = set()
 
     # ------------------------------------------------------------------ refs
     @staticmethod
@@ -95,8 +97,17 @@ class Identity:
                          origin=excluded.origin, updated_at=excluded.updated_at
                          WHERE music_annotations.origin<>'user' AND excluded.origin='user'""", (keep, drop))
             c.execute("UPDATE changes SET song_id=? WHERE song_id=?", (keep, drop))
-            # a choice made by hand moves along; where both songs had one for a service, keep's stays
-            c.execute("UPDATE OR IGNORE manual_matches SET song_id=? WHERE song_id=?", (keep, drop))
+            # a choice made by hand moves along; where both songs had one for a service, the newer one wins
+            c.execute("""INSERT INTO manual_matches(song_id,service,ref_id,user_id,created_at)
+                         SELECT ?,service,ref_id,user_id,created_at FROM manual_matches WHERE song_id=?
+                         ON CONFLICT(song_id,service) DO UPDATE SET
+                             ref_id=excluded.ref_id, user_id=excluded.user_id, created_at=excluded.created_at
+                         WHERE excluded.created_at > manual_matches.created_at""", (keep, drop))
+            # any open unmatched issue on keep (or moved from drop) that is now settled by a manual match clears
+            c.execute("""DELETE FROM issues WHERE kind='unmatched' AND song_id=? AND member_id IN (
+                             SELECT m.id FROM line_members m JOIN accounts a ON a.id=m.account_id
+                             JOIN manual_matches p ON p.song_id=? AND p.service=a.service
+                         )""", (keep, keep))
             c.execute("""INSERT INTO like_times(line_id,song_id,liked_at) SELECT line_id,?,liked_at FROM like_times
                          WHERE song_id=? ON CONFLICT(line_id,song_id) DO UPDATE
                          SET liked_at=MIN(like_times.liked_at, excluded.liked_at)""", (keep, drop))
@@ -155,9 +166,18 @@ class Identity:
                       "created_at=excluded.created_at", (song_id, t.service, t.id, user_id, time.time()))
             c.execute("DELETE FROM search_cache WHERE service=? AND song_id=?", (t.service, song_id))
             # settled on this service: fades still waiting for the song there take it with their next sync
-            c.execute("""DELETE FROM issues WHERE kind='unmatched' AND song_id=? AND member_id IN
-                         (SELECT m.id FROM line_members m JOIN accounts a ON a.id=m.account_id WHERE a.service=?)""",
-                      (song_id, t.service))
+            affected = c.execute(
+                """SELECT i.id, a.user_id FROM issues i
+                   JOIN line_members m ON m.id=i.member_id
+                   JOIN accounts a ON a.id=m.account_id
+                   WHERE i.kind='unmatched' AND i.song_id=? AND a.service=?""",
+                (song_id, t.service)).fetchall()
+            self.last_cleared_count = len(affected)
+            self.last_cleared_users = {r["user_id"] for r in affected}
+            if affected:
+                c.execute("""DELETE FROM issues WHERE kind='unmatched' AND song_id=? AND member_id IN
+                             (SELECT m.id FROM line_members m JOIN accounts a ON a.id=m.account_id WHERE a.service=?)""",
+                          (song_id, t.service))
         if old and old != t.id:
             self._release(song_id, t.service, old)
         return dropped
@@ -253,28 +273,121 @@ class Identity:
         out.sort(key=lambda x: x[0], reverse=True)
         return [t for _, t in out[:self.HELPERS]]
 
+    def _global_pin_for(self, song_id: int, service: str, src: Track) -> Track | None:
+        """If another song row for the exact same song (e.g. from a service without ISRC) already has
+        a global manual match on `service`, reuse it so the song only needs to be assigned once."""
+        if not src.title and not src.isrc:
+            return None
+        rows = self.db.all("""SELECT p.song_id AS pinned_song_id, p.created_at AS pin_ts, r.*,
+                              s.title AS s_title, s.artist AS s_artist, s.album AS s_album,
+                              s.duration AS s_duration, s.isrc AS s_isrc
+                              FROM manual_matches p
+                              JOIN song_refs r ON r.service=p.service AND r.ref_id=p.ref_id AND r.song_id=p.song_id
+                              JOIN songs s ON s.id=p.song_id
+                              WHERE p.service=? AND p.song_id<>?""", (service, song_id))
+        if not rows:
+            return None
+        pids = [r["pinned_song_id"] for r in rows]
+        by_song: dict[int, list[Track]] = {}
+        other_pins: dict[tuple[int, str], str] = {}
+        for i in range(0, len(pids), 900):
+            part = pids[i:i + 900]
+            placeholders = ",".join("?" * len(part))
+            for x in self.db.all(
+                f"SELECT song_id, service, ref_id FROM manual_matches WHERE service<>? AND song_id IN ({placeholders})",
+                (service, *part),
+            ):
+                other_pins[(x["song_id"], x["service"])] = x["ref_id"]
+            for x in self.db.all(
+                f"SELECT * FROM song_refs WHERE service<>? AND song_id IN ({placeholders})",
+                (service, *part),
+            ):
+                by_song.setdefault(x["song_id"], []).append(self._track(x))
+        src_isrc = src.isrc.upper() if src.isrc else None
+        src_titles = {matcher.bare_title(r.title) for r in matcher.readings(src) if matcher.bare_title(r.title)}
+        best: tuple[float, float, Track] | None = None
+        for row in rows:
+            other_sid = row["pinned_song_id"]
+            s_track = Track(service="", id="", title=row["s_title"] or "", artist=row["s_artist"] or "",
+                            album=row["s_album"] or "", duration=row["s_duration"], isrc=row["s_isrc"])
+            # Exclude stale refs superseded by a manual match on their own service, and keep only refs
+            # matching the song's canonical origin version (without ISRC short-circuit, since songs.isrc
+            # can be inherited from an inexact ref via link()) so a leftover inexact ref (e.g. Live
+            # kept by _release()) can never cause a false global pin match.
+            raw_refs = [r for r in by_song.get(other_sid, ())
+                        if other_pins.get((other_sid, r.service), r.id) == r.id]
+            if raw_refs:
+                s_meta = Track(service="", id="", title=s_track.title, artist=s_track.artist,
+                               album=s_track.album, duration=s_track.duration)
+                matching_song = [r for r in raw_refs
+                                 if s_meta.title and matcher.assess(s_meta, r).exact]
+                pool = matching_song or raw_refs
+                canonical = min(pool, key=lambda r: (
+                    r.video_type in ("MUSIC_VIDEO_TYPE_OMV", "MUSIC_VIDEO_TYPE_UGC"),
+                    r.isrc is None,
+                    r.service,
+                ))
+                candidates = [canonical] + [r for r in pool if r is not canonical and matcher.assess(canonical, r).exact]
+            else:
+                candidates = [s_track]
+            top_a: matcher.Assessment | None = None
+            for ref in candidates:
+                if not (src_isrc and ref.isrc and src_isrc == ref.isrc.upper()):
+                    ref_titles = {matcher.bare_title(r.title) for r in matcher.readings(ref)
+                                  if matcher.bare_title(r.title)}
+                    if src_titles and ref_titles and not (src_titles & ref_titles):
+                        if matcher._titles_sim(src.title, ref.title) < 0.85:
+                            continue
+                a = matcher.assess(src, ref)
+                if a.exact and a.score >= matcher.ACCEPT and (top_a is None or a.rank_key > top_a.rank_key):
+                    top_a = a
+            if top_a is not None:
+                key = (top_a.rank_key, row["pin_ts"])
+                if best is None or key > (best[0], best[1]):
+                    best = (top_a.rank_key, row["pin_ts"], self._track(row))
+        return best[2] if best else None
+
     def find(self, song_id: int, service: str, provider: Provider, use_cache: bool = True,
-             source: Track | None = None) -> Match:
+             source: Track | None = None, raise_on_error: bool = False) -> Match:
         """Find the song on `service`, version-aware. Does not link; callers decide (policy)."""
         pinned = self.pinned(song_id, service)
         if pinned is not None:
             # someone chose it by hand: that is the song there, for every fade and everyone
-            return Match(pinned, 1.0, True, [], [dict(pinned.to_dict(), score=1.0, exact=True, notes=[])])
+            return Match(pinned, 1.0, True, [],
+                         [dict(pinned.to_dict(), score=1.0, exact=True, notes=[], fits=True,
+                               version=matcher.version(pinned).label())])
         existing = self.refs(song_id, service)
-        if existing:
+        if existing and use_cache:
             # several versions may be known on this service: one an earlier search settled on (cache)
             # wins, otherwise the one that fits the source best
             chosen = self.db.val("SELECT best_ref FROM search_cache WHERE service=? AND song_id=? AND exact=1",
                                  (service, song_id))
             pick = next((t for t in existing if t.id == chosen), None)
-            ref_src = source or self.describe(song_id)
+            ref_src = source or self.describe(song_id, away_from=service)
             if pick is None:
                 pick = max(existing, key=lambda t: 2.0 if t.id == ref_src.id else matcher.assess(ref_src, t).rank_key)
             a = matcher.assess(ref_src, pick) if pick.id != ref_src.id else None
-            exact = a is None or a.exact or pick.id == chosen
+            # if the source itself was manually pinned to this song, the reverse direction counts as exact too
+            src_pin = self.pinned(song_id, ref_src.service) if ref_src.service and ref_src.service != service else None
+            reverse_pinned = src_pin is not None and src_pin.id == ref_src.id
+            exact = a is None or a.exact or pick.id == chosen or reverse_pinned
             notes = [] if exact or a is None else a.notes
-            return Match(pick, 1.0, exact, notes, [dict(pick.to_dict(), score=1.0, exact=exact, notes=notes)])
-        src = self.describe(song_id, source)
+            if not exact:
+                global_pin = self._global_pin_for(song_id, service, ref_src)
+                if global_pin is not None:
+                    return Match(global_pin, 1.0, True, [],
+                                 [dict(global_pin.to_dict(), score=1.0, exact=True, notes=[], fits=True,
+                                       version=matcher.version(global_pin).label())])
+            return Match(pick, 1.0, exact, notes,
+                         [dict(pick.to_dict(), score=1.0, exact=exact, notes=notes,
+                               fits=exact or (a is not None and a.fits),
+                               version=matcher.version(pick).label())])
+        src = self.describe(song_id, source, away_from=service)
+        global_pin = self._global_pin_for(song_id, service, src)
+        if global_pin is not None:
+            return Match(global_pin, 1.0, True, [],
+                         [dict(global_pin.to_dict(), score=1.0, exact=True, notes=[], fits=True,
+                               version=matcher.version(global_pin).label())])
         helpers = self.helpers(song_id, service, src)
         helper_sig = ",".join(sorted(f"{h.service}:{h.id}" for h in helpers)) or None
         if use_cache:
@@ -384,6 +497,12 @@ class Identity:
                 scored[0] = (t, matcher.Assessment(matcher.ACCEPT, matcher.ACCEPT, False,
                                                    [matcher.RENAMED] + a.notes))
 
+        live_failed = not answered and last_error is not None and not (scored and scored[0][1].exact)
+        if live_failed and raise_on_error:
+            raise last_error
+        if existing:
+            collect(existing)
+
         # `fits`: may be preselected for a person; `version`: what kind of recording it is ("Live" …)
         cands = [dict(t.to_dict(), score=a.score, exact=a.exact, notes=a.notes, fits=a.fits,
                       version=matcher.version(t).label())
@@ -392,7 +511,7 @@ class Identity:
         if a is None or a.score < matcher.SUGGEST:
             best = None
         m = Match(best, a.score if a else 0.0, bool(a and a.exact), a.notes if a else [], cands)
-        if not answered and not m.exact and last_error is not None:
+        if live_failed:
             # the service refused every text search (rate limit, outage): this says nothing about the
             # song, so don't remember it as "not found" – the next run searches again
             return m

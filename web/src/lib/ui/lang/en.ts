@@ -396,7 +396,7 @@ export const en: Record<keyof typeof de, string | ((v: V) => string)> = {
 	'issue.head': (v) => (toN(v.n) === 1 ? '1 open song' : `${v.n} open songs`),
 	'issue.goThrough': 'Go through',
 	'issue.hint': '“Go through” shows them as a stack of cards. One by one: tap, or swipe left.',
-	'issue.matched': '“{title}” matched, for every fade now',
+	'issue.matched': '“{title}” matched – now applies to all fades and users',
 	'issue.ignored': '“{title}” ignored',
 	'issue.pick': 'Pick a version',
 	'issue.question': 'Which version should go to {service}?',
@@ -416,6 +416,8 @@ export const en: Record<keyof typeof de, string | ((v: V) => string)> = {
 	'issue.linkPh': 'Link from {service}',
 	'issue.linkHint': 'Open the song in the service, copy its link and paste it here.',
 	'issue.searchAgain': 'Search again',
+	'issue.alreadyMatched': 'Global match found for “{title}”',
+	'issue.refreshed': (v: V) => pl(v.n, 'match found', 'matches found'),
 
 	// review
 	'review.title': 'Go through songs',
@@ -1380,18 +1382,26 @@ export const en: Record<keyof typeof de, string | ((v: V) => string)> = {
 	'intro.allDoneText': 'Your fades run on their own now. This page tells you when something needs you.',
 	'intro.finish': 'Done',
 
-	// songs matched by hand: count in every fade, friends' too
+	// songs matched by hand: shared globally across all users and fades
 	'matches.title': 'Matches',
 	'matches.one': 'Match',
-	'matches.intro': 'Songs you matched yourself. Your choice counts everywhere: in every fade, your friends’ too, and when you add something to your library.',
-	'matches.empty': 'None yet. When you match a song yourself or pick another version, it shows up here.',
-	'matches.explain': 'Crossfade uses this version on {service} for the song, in every fade.',
-	'matches.keepHint': 'A new choice counts for everything added from now on. What’s already in a collection stays as it is.',
+	'matches.intro': 'Songs matched by hand. Every match applies to all users across all fades – each song only needs to be matched once.',
+	'matches.empty': 'None yet. Once someone matches a song by hand or picks another version, it shows up here.',
+	'matches.explain': 'Crossfade uses this version on {service} for all users, in every fade.',
+	'matches.keepHint': 'A new choice applies to all users and everything added from now on. What’s already in a collection stays as it is.',
 	'matches.remove': 'Remove match',
 	'matches.removeQ': 'Remove the match for “{title}”?',
-	'matches.removeMsg': 'Crossfade then searches {service} for the song on its own again. What’s already in your collections stays.',
+	'matches.removeMsg': 'Crossfade then searches {service} for the song on its own again for all users. What’s already in collections stays.',
 	'matches.removed': 'Match for “{title}” removed',
 	'matches.changed': '“{title}” matched anew',
+	'matches.by': 'by {name}',
+	'matches.byYou': 'Matched by you',
+	'matches.byName': 'Matched by {name}',
+	'matches.byOther': 'Matched by another user',
+	'matches.connectToChange': 'Connect {service} in your account to search for other versions or change this match.',
+	'matches.searchPh': 'Search matches',
+	'matches.noMatch': 'No matching assignments found.',
+	'matches.scope': 'Filter matches',
 
 	// what the server says in English, in the person's language (see said.ts)
 	'said.notConnected': 'The service is not connected.',

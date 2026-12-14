@@ -394,7 +394,7 @@ export const de = {
 	'issue.head': (v: V) => (toN(v.n) === 1 ? '1 offener Song' : `${v.n} offene Songs`),
 	'issue.goThrough': 'Durchgehen',
 	'issue.hint': 'Mit „Durchgehen“ klärst du sie nacheinander. Oder tipp einen Song an; nach links wischen ignoriert ihn.',
-	'issue.matched': '„{title}“ zugeordnet, gilt jetzt in allen Fades',
+	'issue.matched': '„{title}“ zugeordnet – gilt jetzt in allen Fades für alle Nutzer',
 	'issue.ignored': '„{title}“ ignoriert',
 	'issue.pick': 'Version wählen',
 	'issue.question': 'Welche Version soll in {service} landen?',
@@ -414,6 +414,8 @@ export const de = {
 	'issue.linkPh': 'Link aus {service}',
 	'issue.linkHint': 'Öffne den Song im Dienst, kopiere den Link und füge ihn hier ein.',
 	'issue.searchAgain': 'Noch einmal suchen',
+	'issue.alreadyMatched': 'Globale Zuordnung für „{title}“ gefunden',
+	'issue.refreshed': (v: V) => pl(v.n, 'Treffer gefunden', 'Treffer gefunden'),
 
 	// review
 	'review.title': 'Songs durchgehen',
@@ -1378,18 +1380,26 @@ export const de = {
 	'intro.allDoneText': 'Deine Fades laufen jetzt von allein. Hier siehst du, wenn etwas deine Hilfe braucht.',
 	'intro.finish': 'Fertig',
 
-	// songs matched by hand: count in every fade, friends' too
+	// songs matched by hand: shared globally across all users and fades
 	'matches.title': 'Zuordnungen',
 	'matches.one': 'Zuordnung',
-	'matches.intro': 'Songs, die du selbst zugeordnet hast. Deine Wahl gilt überall: in allen Fades, auch bei deinen Freunden, und wenn du etwas zur Mediathek hinzufügst.',
-	'matches.empty': 'Noch keine. Wenn du einen Song selbst zuordnest oder eine andere Version wählst, findest du ihn hier.',
-	'matches.explain': 'Diese Version nimmt Crossfade auf {service} für den Song, in jedem Fade.',
-	'matches.keepHint': 'Eine neue Wahl gilt für alles, was ab jetzt dazukommt. Was schon in einer Sammlung liegt, bleibt, wie es ist.',
+	'matches.intro': 'Von Hand zugeordnete Songs. Jede Zuordnung gilt für alle Nutzer in allen Fades – ein Song muss nur einmal zugeordnet werden.',
+	'matches.empty': 'Noch keine. Sobald jemand einen Song selbst zuordnet oder eine andere Version wählt, erscheint er hier.',
+	'matches.explain': 'Diese Version nimmt Crossfade für alle Nutzer auf {service} – in jedem Fade.',
+	'matches.keepHint': 'Eine neue Wahl gilt für alle Nutzer und alles, was ab jetzt dazukommt. Was schon in einer Sammlung liegt, bleibt, wie es ist.',
 	'matches.remove': 'Zuordnung entfernen',
 	'matches.removeQ': 'Zuordnung für „{title}“ entfernen?',
-	'matches.removeMsg': 'Crossfade sucht den Song auf {service} dann wieder selbst. Was schon in deinen Sammlungen liegt, bleibt.',
+	'matches.removeMsg': 'Crossfade sucht den Song auf {service} dann für alle Nutzer wieder selbst. Was schon in Sammlungen liegt, bleibt.',
 	'matches.removed': 'Zuordnung für „{title}“ entfernt',
 	'matches.changed': '„{title}“ neu zugeordnet',
+	'matches.by': 'von {name}',
+	'matches.byYou': 'Von dir zugeordnet',
+	'matches.byName': 'Zugeordnet von {name}',
+	'matches.byOther': 'Von einem anderen Nutzer zugeordnet',
+	'matches.connectToChange': 'Verbinde {service} in deinem Konto, um nach anderen Versionen zu suchen oder die Zuordnung zu ändern.',
+	'matches.searchPh': 'Zuordnungen durchsuchen',
+	'matches.noMatch': 'Keine Zuordnungen gefunden.',
+	'matches.scope': 'Zuordnungen filtern',
 
 	// what the server says in English, in the person's language (see said.ts)
 	'said.notConnected': 'Der Dienst ist nicht verbunden.',

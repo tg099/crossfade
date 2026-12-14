@@ -176,6 +176,15 @@
 	$effect(() => {
 		if (ui.songChanged) untrack(() => tab === 'songs' && loadSongs());
 	});
+	// open issues or global manual matches changed (review sheet, matches sheet, or another user)
+	let seenIssuesChanged = untrack(() => ui.issuesChanged);
+	$effect(() => {
+		const n = ui.issuesChanged;
+		if (n !== seenIssuesChanged) {
+			seenIssuesChanged = n;
+			untrack(() => reload().catch(() => {}));
+		}
+	});
 	$effect(() => {
 		songQuery;
 		if (tab !== 'songs') return;

@@ -11,7 +11,7 @@
 	import HearButton from './HearButton.svelte';
 	import { seedColors } from './artcolor.ts';
 	import { t } from './i18n.svelte.ts';
-	import { fitting, ignoreIssue, loadIssues, resolveIssue, sameLength, unignore } from './issues.ts';
+	import { fitting, ignoreIssue, loadIssues, researchIssue, resolveIssue, sameLength, unignore } from './issues.ts';
 	import { tintVars } from './tint.ts';
 	import { mmss, ui } from './ui.svelte.ts';
 
@@ -28,6 +28,8 @@
 	let log = $state<{ issue: Issue; how: 'take' | 'skip' }[]>([]);
 	let loadedFor = -1;
 	let loading = $state(false);
+	let searching = $state(false);
+	let searchSeq = 0;
 
 	// samples belong to the decision at hand: closing the stack ends them
 	$effect(() => {
@@ -37,6 +39,8 @@
 		if (!ui.reviewOpen || !line || loadedFor === line.id) return;
 		loadedFor = line.id;
 		loading = true;
+		searching = false;
+		searchSeq++;
 		idx = 0;
 		log = [];
 		choice = {};
@@ -59,7 +63,7 @@
 	const tracker = new VelocityTracker();
 	let drag: { x0: number; y0: number; id: number; started: boolean; cx: number; cy: number } | null = null;
 	let armed: 'take' | 'skip' | null = null;
-	let busy = false;
+	let busy = $state(false);
 
 	const cur = $derived(queue[idx]);
 	const tr = $derived(cur?.data.track);
@@ -71,7 +75,7 @@
 	const skipO = $derived(Math.max(0, Math.min(1, -x / (W * 0.28))));
 
 	function down(e: PointerEvent) {
-		if (e.button !== 0 || busy || !cur) return;
+		if (e.button !== 0 || busy || searching || !cur) return;
 		const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
 		W = r.width;
 		grabLow = e.clientY > r.top + r.height / 2;
@@ -144,7 +148,7 @@
 	const target = (i: Issue) => links[i.id]?.trim() || i.data.candidates?.[pick(i)]?.id || '';
 
 	async function fly(how: 'take' | 'skip', vx = 0, vy = 0) {
-		if (!cur || busy || !line) return;
+		if (!cur || busy || searching || !line) return;
 		const issue = cur;
 		if (how === 'take' && !target(issue)) {
 			// nothing to take yet: spring back and point at the link field
@@ -162,6 +166,13 @@
 		await flying;
 		if (ok) {
 			log.push({ issue, how });
+			if (how === 'take') {
+				// resolving pins the match globally: drop sibling cards for the same song & service
+				queue = [
+					...queue.slice(0, idx + 1),
+					...queue.slice(idx + 1).filter((q) => !(q.song_id === issue.song_id && q.service === issue.service))
+				];
+			}
 			idx += 1;
 			xs.set(0);
 		} else xs.to(0, { response: 0.42, damping: 0.8 });
@@ -169,11 +180,31 @@
 		busy = false;
 	}
 
+	async function search() {
+		if (!cur || busy || searching || !line) return;
+		const issue = cur;
+		const seq = ++searchSeq;
+		searching = true;
+		try {
+			const r = await researchIssue(line.id, issue);
+			if (!r || seq !== searchSeq || cur?.id !== issue.id) return;
+			queue = queue.map((q) =>
+				q.id === issue.id || (q.song_id === issue.song_id && q.service === issue.service)
+					? { ...q, data: { ...q.data, candidates: r.candidates, reason: r.reason } }
+					: q
+			);
+			delete choice[issue.id];
+			ui.issuesChanged++;
+		} finally {
+			if (seq === searchSeq) searching = false;
+		}
+	}
+
 	/** only ignoring can be taken back */
 	const canUndo = $derived(log.length > 0 && log[log.length - 1].how === 'skip');
 
 	async function undo() {
-		if (!canUndo || !line || busy) return;
+		if (!canUndo || !line || busy || searching) return;
 		busy = true;
 		const last = log.pop()!;
 		if (await unignore(line.id, last.issue)) {
@@ -190,6 +221,7 @@
 		if (e.target instanceof HTMLInputElement) return;
 		if (e.key === 'ArrowRight') fly('take');
 		else if (e.key === 'ArrowLeft') fly('skip');
+		else if ((e.key === 'r' || e.key === 'R') && !e.metaKey && !e.ctrlKey && !e.altKey) search();
 		else if ((e.metaKey || e.ctrlKey) && e.key === 'z') undo();
 		else return;
 		e.preventDefault();
@@ -238,6 +270,8 @@
 	style={line ? tintVars(line.color) : ''}
 	onclosed={() => {
 		loadedFor = -1;
+		searching = false;
+		searchSeq++;
 		player.close();
 		if (log.length) ui.say(t('review.summary', { taken, skipped }));
 	}}
@@ -285,7 +319,9 @@
 								</div>
 							</div>
 							<p class="why t-foot">{cur.data.reason ? `${cur.data.reason} · ` : ''}{t('review.for', { service: `${SERVICE_NAME[cur.service]} · ${cur.collection_name}` })}</p>
-							{#if cands.length}
+							{#if searching}
+								<p class="t-foot t-2 searching" role="status">{t('song.searching', { service: SERVICE_NAME[cur.service] })}</p>
+							{:else if cands.length}
 								{#if pick(cur) < 0 && !links[cur.id]}<p class="t-foot t-2 unsure">{t('review.noneSure')}</p>{/if}
 								<div class="cands" class:more-up={moreUp} class:more-down={moreDown} bind:this={listEl} bind:clientHeight={listH} onscroll={edges} role="radiogroup" aria-label={t('review.versionIn', { service: SERVICE_NAME[cur.service] })}>
 									{#each cands as c, ci (c.id)}
@@ -315,9 +351,10 @@
 
 			<div class="foot">
 				<div class="actions">
-					<button class="act glass lq" onclick={() => fly('skip')} aria-label={t('review.skip')}><Glyph name="x" size={26} weight={2.6} /></button>
-					<button class="act sm glass lq" onclick={undo} disabled={!canUndo} aria-label={t('common.undo')}><Glyph name="undo" size={20} weight={2.4} /></button>
-					<button class="act glass tint lq" class:idle={!target(cur)} onclick={() => fly('take')} aria-label={t('review.take')}><Glyph name="check" size={28} weight={2.8} /></button>
+					<button class="act glass lq" onclick={() => fly('skip')} disabled={busy || searching} aria-label={t('review.skip')} title={t('review.skip')}><Glyph name="x" size={26} weight={2.6} /></button>
+					<button class="act sm glass lq" onclick={undo} disabled={!canUndo || busy || searching} aria-label={t('common.undo')} title={t('common.undo')}><Glyph name="undo" size={20} weight={2.4} /></button>
+					<button class="act sm glass lq" class:spinning={searching} onclick={search} disabled={busy || searching} aria-label={t('issue.searchAgain')} title={t('issue.searchAgain')}><Glyph name="refresh" size={20} weight={2.4} /></button>
+					<button class="act glass tint lq" class:idle={!target(cur)} onclick={() => fly('take')} disabled={busy || searching} aria-label={t('review.take')} title={t('review.take')}><Glyph name="check" size={28} weight={2.8} /></button>
 				</div>
 				<p class="rhint t-foot t-2">{t('review.hint')}</p>
 			</div>
@@ -544,7 +581,15 @@
 		display: flex;
 		align-items: center;
 		justify-content: center;
-		gap: 22px;
+		gap: 16px;
+	}
+	.spinning :global(.glyph) {
+		animation: spin 900ms linear infinite;
+	}
+	@keyframes spin {
+		to {
+			transform: rotate(360deg);
+		}
 	}
 	.act {
 		display: grid;
@@ -562,6 +607,10 @@
 	.act:disabled {
 		color: var(--label-3);
 	}
+	.act.spinning,
+	.act.spinning:disabled {
+		color: var(--tint);
+	}
 	/* nothing chosen yet: the check waits for a pick (tapping it says so) */
 	.act.idle {
 		opacity: 0.45;
@@ -575,6 +624,9 @@
 	}
 	/* phones: the actions take less height, so more versions stay in view above them */
 	@media (max-width: 720px) {
+		.actions {
+			gap: 14px;
+		}
 		.act {
 			width: 60px;
 			height: 60px;
@@ -600,7 +652,8 @@
 		padding: 40px 20px;
 		text-align: center;
 	}
-	.nocand {
+	.nocand,
+	.searching {
 		padding: 4px 4px 2px;
 	}
 	.linkfield {
@@ -643,7 +696,8 @@
 		margin-top: 14px;
 	}
 	@media (prefers-reduced-motion: reduce) {
-		.done-ic {
+		.done-ic,
+		.spinning :global(.glyph) {
 			animation: none;
 		}
 	}

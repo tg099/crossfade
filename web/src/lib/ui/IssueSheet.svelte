@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { untrack } from 'svelte';
 	import { SERVICE_NAME } from '#lib/format.ts';
 	import type { Issue } from '#lib/types.ts';
 	import Cover from './Cover.svelte';
@@ -7,7 +8,7 @@
 	import Sheet from './Sheet.svelte';
 	import SheetBar from './SheetBar.svelte';
 	import { t } from './i18n.svelte.ts';
-	import { ignoreIssue, researchIssue, resolveIssue, sameLength } from './issues.ts';
+	import { fitting, ignoreIssue, researchIssue, resolveIssue, sameLength } from './issues.ts';
 	import { tintVars } from './tint.ts';
 	import { mmss } from './ui.svelte.ts';
 
@@ -23,39 +24,68 @@
 	let choice = $state(0);
 	let link = $state('');
 	let busy = $state(false);
+	let searching = $state(false);
+	let reqSeq = 0;
 	$effect(() => {
 		issue?.id;
-		choice = 0;
-		link = '';
+		untrack(() => {
+			reqSeq++;
+			const best = (issue?.data.candidates ?? []).findIndex(fitting);
+			choice = best >= 0 ? best : 0;
+			link = '';
+			busy = false;
+			searching = false;
+		});
 	});
 	const cands = $derived(issue?.data.candidates ?? []);
 
 	async function take() {
 		if (!issue || busy) return;
+		const current = issue;
 		const target = link.trim() || cands[choice]?.id;
 		if (!target) return;
+		const seq = ++reqSeq;
 		busy = true;
-		if (await resolveIssue(fadeId, issue, target)) {
-			open = false;
-			onchange();
+		try {
+			if (await resolveIssue(fadeId, current, target)) {
+				if (seq === reqSeq && issue?.id === current.id) open = false;
+			}
+		} finally {
+			if (seq === reqSeq) busy = false;
 		}
-		busy = false;
 	}
 	async function search() {
-		if (!issue || busy) return;
+		if (!issue || busy || searching) return;
+		const current = issue;
+		const seq = ++reqSeq;
 		busy = true;
-		const c = await researchIssue(fadeId, issue);
-		if (c && issue) issue = { ...issue, data: { ...issue.data, candidates: c } };
-		busy = false;
+		searching = true;
+		try {
+			const r = await researchIssue(fadeId, current);
+			if (!r || seq !== reqSeq || issue?.id !== current.id) return;
+			issue = { ...current, data: { ...current.data, candidates: r.candidates, reason: r.reason } };
+			const best = r.candidates.findIndex(fitting);
+			choice = best >= 0 ? best : 0;
+			onchange();
+		} finally {
+			if (seq === reqSeq) {
+				searching = false;
+				busy = false;
+			}
+		}
 	}
 	async function ignore() {
 		if (!issue || busy) return;
+		const current = issue;
+		const seq = ++reqSeq;
 		busy = true;
-		if (await ignoreIssue(fadeId, issue)) {
-			open = false;
-			onchange();
+		try {
+			if (await ignoreIssue(fadeId, current)) {
+				if (seq === reqSeq && issue?.id === current.id) open = false;
+			}
+		} finally {
+			if (seq === reqSeq) busy = false;
 		}
-		busy = false;
 	}
 </script>
 
@@ -123,8 +153,11 @@
 
 			<div class="section">
 				<div class="group">
-					<button class="cell" onclick={search} disabled={busy}><Glyph name="refresh" size={20} weight={2} /><span class="grow">{t('issue.searchAgain')}</span></button>
-					<button class="cell" onclick={ignore} disabled={busy}><Glyph name="x" size={20} weight={2.2} /><span class="grow bad">{t('issue.ignoreHere')}</span></button>
+					<button class="cell" class:spinning={searching} onclick={search} disabled={busy || searching}>
+						<Glyph name="refresh" size={20} weight={2} />
+						<span class="grow">{searching ? t('song.searching', { service: SERVICE_NAME[issue.service] }) : t('issue.searchAgain')}</span>
+					</button>
+					<button class="cell" onclick={ignore} disabled={busy || searching}><Glyph name="x" size={20} weight={2.2} /><span class="grow bad">{t('issue.ignoreHere')}</span></button>
 				</div>
 			</div>
 		</div>
@@ -191,5 +224,21 @@
 	}
 	.bad {
 		color: var(--red-text);
+	}
+	.spinning {
+		color: var(--tint);
+	}
+	.spinning :global(.glyph) {
+		animation: spin 900ms linear infinite;
+	}
+	@keyframes spin {
+		to {
+			transform: rotate(360deg);
+		}
+	}
+	@media (prefers-reduced-motion: reduce) {
+		.spinning :global(.glyph) {
+			animation: none;
+		}
 	}
 </style>
