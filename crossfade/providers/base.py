@@ -86,6 +86,16 @@ class CopiesLost(ApiError):
     """remove_copies removed every copy and could not add the track back."""
 
 
+def unique_collections(collections: list[Collection]) -> list[Collection]:
+    """Keep provider order when pages overlap. If permissions disagree, prefer read-only."""
+    seen: dict[tuple[str, str], Collection] = {}
+    for collection in collections:
+        key = (collection.kind, collection.id)
+        if key not in seen or (seen[key].editable and not collection.editable):
+            seen[key] = collection
+    return list(seen.values())
+
+
 def unique(tracks: list[Track | None]) -> list[Track]:
     """One track per id, in order. Further copies (the same song twice in a playlist) are counted
     in handle['copies'], their own handles kept in handle['extra'] so just those can be removed."""

@@ -18,6 +18,7 @@ from ..providers import app_credential, build_provider, make_provider
 from ..providers import spotify as sp
 from ..providers import tidal as td
 from ..providers.apple import clean_user_token
+from ..providers.base import unique_collections
 from ..providers.deezer import clean_arl
 from ..providers.ytm import DeviceFlow, parse_pasted
 from ..security import encrypt
@@ -350,7 +351,7 @@ def collections(service: str, refresh: bool = False, user: dict = Depends(curren
     if cached and not refresh and time.time() - cached[0] < 300:
         return cached[1]
     try:
-        cols = [c.to_dict() for c in build_provider(db, a).collections()]
+        cols = [c.to_dict() for c in unique_collections(build_provider(db, a).collections())]
     except AuthError as e:
         mark_account(db, a["id"], "error", str(e))
         raise HTTPException(400, str(e)) from e

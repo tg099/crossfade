@@ -22,7 +22,19 @@ from crossfade.cleanup import Cleanup, findings  # noqa: E402
 from crossfade.db import Database, get_db  # noqa: E402
 from crossfade.engine import LineSync  # noqa: E402
 from crossfade.identity import Identity  # noqa: E402
-from crossfade.models import APPLE, LIKED, PLAYLIST, SPOTIFY, YTM, ApiError, AuthError, Collection, RateLimited, Track  # noqa: E402
+from crossfade.models import (  # noqa: E402
+    APPLE,
+    LIBRARY,
+    LIKED,
+    PLAYLIST,
+    SPOTIFY,
+    YTM,
+    ApiError,
+    AuthError,
+    Collection,
+    RateLimited,
+    Track,
+)
 from crossfade.security import hash_password, token_hash  # noqa: E402
 from crossfade.worker import Worker, get_worker  # noqa: E402
 from tests.test_sharing import H, befriend, person  # noqa: E402
@@ -86,6 +98,23 @@ class _MemProvider:
 
 
 # ==================================================================== Issue #12: Read-only backend
+def test_collection_picker_deduplicates_before_caching(monkeypatch):
+    client, uid = person("pages" + _sfx(), "Pages")
+    aid = get_db().val("SELECT id FROM accounts WHERE user_id=? AND service=?", (uid, APPLE))
+    liked = Collection(LIKED, "", "Likes")
+    library = Collection(LIBRARY, "", "Library")
+    followed = Collection(PLAYLIST, "a", "Mix", editable=False)
+    own = Collection(PLAYLIST, "b", "Mix")
+    provider = _MemProvider(APPLE, [liked, library, followed, followed, own, Collection(PLAYLIST, "a", "Mix")])
+    monkeypatch.setattr(services_api, "build_provider", lambda *_: provider)
+    url = "/api/services/apple/collections"
+    expected = [c.to_dict() for c in (liked, library, followed, own)]
+    assert client.get(url + "?refresh=true").json() == expected
+    provider._cols.clear()
+    assert client.get(url).json() == expected
+    assert services_api.cached_editable(aid, PLAYLIST, "a") is False
+
+
 def test_readonly_line_validation_and_spoof_protection(monkeypatch):
     db = get_db()
     c, uid = person("ro" + _sfx(), "RO")
@@ -311,6 +340,7 @@ def test_catalog_and_cleanup_readonly_behavior(tmp_path: Path):
         SPOTIFY,
         cols=[
             Collection(PLAYLIST, "own_pl", "My Mix", 1, editable=True),
+            Collection(PLAYLIST, "ro_pl", "Friend Mix", 3, editable=True),
             Collection(PLAYLIST, "ro_pl", "Friend Mix", 3, editable=False),
             Collection(PLAYLIST, "ro_empty", "Empty Followed", 0, editable=False),
         ],

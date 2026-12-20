@@ -18,7 +18,7 @@ from . import history, matcher
 from .db import Database
 from .identity import Identity
 from .models import LIBRARY, LIKED, PLAYLIST, SERVICE_NAMES, ApiError, AuthError, RateLimited, Track
-from .providers.base import Provider
+from .providers.base import Provider, unique_collections
 
 Progress = Callable[[str, int, int], None]
 KIND_ORDER = {LIKED: 0, LIBRARY: 1, PLAYLIST: 2}
@@ -96,7 +96,7 @@ class Catalog:
                     continue
                 except ApiError:
                     continue          # keep the known sources; reading them reports the error
-                self._store_sources(acc_id, cols)
+                self._store_sources(acc_id, unique_collections(cols))
 
     def _store_sources(self, acc_id: int, cols: list) -> None:
         db = self.db
